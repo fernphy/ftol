@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run workflow and pass in current docker image tag
-IMAGE_TAG=joelnitta/ftol:1.9.0
+IMAGE_TAG=joelnitta/ftol:2026-11-16
 
 # All tar_make() logs live in logs/, named logs/tar_make_<YYYYMMDD_HHMMSS>.log;
 # logs/tar_make_latest.log always symlinks to the most recent one.

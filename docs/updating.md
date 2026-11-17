@@ -8,6 +8,16 @@ FTOL uses semantic versioning as follows:
 - Second digit (0.1.0): new GenBank version
 - First digit (1.0.0): breaking change in format
 
+## Docker image tags
+
+Docker image tags are independent of FTOL versions: since 2026-11 they are
+the image's build date (e.g. `joelnitta/ftol:2026-11-16`, with a suffix such
+as `2026-11-16.2` for a second build that day). Only rebuilding the image
+needs a new tag, so several FTOL releases can share one. The tag that
+`run.sh` uses (`IMAGE_TAG`) is recorded in the `image_tag` target as the
+run's provenance. Push that tag to Docker Hub when the release is published.
+(Older images were tagged with the FTOL version, e.g. `1.9.0`.)
+
 ## Workflow to update FTOL
 
 1: Run `_targets_gb.R` (`TAR_PROJECT=gb_download`) to download the new GenBank

@@ -73,15 +73,25 @@ if docker ps --filter "ancestor=${image_tag}" --format '{{.ID}}' | grep -q .; th
   exit 0
 fi
 
+# RENV_CONFIG_SYNCHRONIZED_CHECK=FALSE: renv otherwise prints "The project is
+# out-of-sync" to stdout when the lockfile and the image library differ, and
+# that text ended up in the values read below (on 2026-11-18 it made "274"
+# look like a new release, so run.sh started on an outdated image).
 docker_read() {
-  docker run --rm ${HOST_USER_ARGS} -v "${FTOL_DIR}":/wd -w /wd \
+  docker run --rm ${HOST_USER_ARGS} -e RENV_CONFIG_SYNCHRONIZED_CHECK=FALSE \
+    -v "${FTOL_DIR}":/wd -w /wd \
     joelnitta/ftol:latest Rscript -e "$1"
+}
+# Same, keeping only the last line that is a whole number (or nothing)
+docker_read_int() {
+  docker_read "$1" 2>/dev/null | sed -E 's/[[:space:]]+$//' | grep -E '^[0-9]+$' |
+    tail -n 1
 }
 
 # gb_download's current_release (the release it has actually pulled) vs the
 # last release this wrapper fully processed (STATE_FILE).
-gb_release_downloaded=$(docker_read \
-  'cat(targets::tar_read(current_release, store = "_targets_gb_store"))' 2>/dev/null)
+gb_release_downloaded=$(docker_read_int \
+  'cat(targets::tar_read(current_release, store = "_targets_gb_store"), "\n", sep = "")')
 if [ -s "${STATE_FILE}" ]; then
   gb_release_processed=$(tr -d '[:space:]' < "${STATE_FILE}")
 else
@@ -125,8 +135,9 @@ while docker ps --filter "ancestor=${image_tag}" --format '{{.ID}}' | grep -q .;
   sleep 60
 done
 
-error_count=$(docker_read \
-  'e <- targets::tar_meta(fields = "error", complete_only = TRUE); cat(nrow(e))')
+error_count=$(docker_read_int \
+  'e <- targets::tar_meta(fields = "error", complete_only = TRUE)
+   cat(nrow(e), "\n", sep = "")')
 
 if [ "${error_count}" != "0" ]; then
   echo "main_pipeline: tar_make() reported ${error_count} error(s); see" \
