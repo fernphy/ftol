@@ -384,9 +384,25 @@ tar_plan(
     end_date = date_cutoff,
     outgroups = plastome_outgroups
   ),
-  # Drop sequences to exclude
+  # Plastid contigs assembled from SRA runs by the sra_scan project
+  # (_targets_sra.R, fernphy/ftol#44); runs are treated like plastome
+  # accessions, keeping only those released by the GenBank cutoff date
+  tar_file_read(
+    sra_plastid_metadata,
+    path(data_raw, "sra", "sra_plastid_metadata.csv"),
+    read_csv(!!.x, col_types = cols(.default = "c"))
+  ),
+  tar_file(
+    sra_plastid_contigs_file,
+    path(data_raw, "sra", "sra_plastid_contigs.fasta")
+  ),
+  sra_plastome_metadata = format_sra_plastome_metadata(
+    sra_plastid_metadata, date_cutoff,
+    template = plastome_metadata_raw_all
+  ),
+  # Drop sequences to exclude (SRA runs can be excluded the same way)
   plastome_metadata_raw = anti_join(
-    plastome_metadata_raw_all,
+    bind_rows(plastome_metadata_raw_all, sra_plastome_metadata),
     accs_exclude,
     by = "accession"
   ),
@@ -418,9 +434,13 @@ tar_plan(
   target_plastome_accessions = unique(plastome_metadata_renamed$accession),
   tar_target(
     plastome_fasta,
-    gb_dnabin_get(
-      id = target_plastome_accessions,
-      restez_path = restez_db
+    bind_rows(
+      gb_dnabin_get(
+        id = discard(target_plastome_accessions, is_sra_run),
+        restez_path = restez_db
+      ),
+      # one record per contig, named <run>_c<i>
+      load_sra_contigs(sra_plastid_contigs_file, target_plastome_accessions)
     )
   ),
   # Extract target genes and spacers with superCRUNCH
@@ -435,8 +455,20 @@ tar_plan(
     ),
     pattern = map(target_plastome_loci)
   ),
-  plastome_genes_raw = clean_extract_res(
+  # (collapse_sra_contigs() keeps the best hit per SRA run and locus)
+  plastome_genes_extracted = clean_extract_res(
     fern_plastome_loci_extract_res, "dc-megablast"
+  ) %>%
+    collapse_sra_contigs(),
+  # Check SRA runs: drop those whose sequences match another family than
+  # their label, or with too few loci (GenBank accessions pass through)
+  sra_plastome_misid = flag_sra_misidentified(
+    plastome_genes_extracted, plastome_metadata_renamed,
+    sanger_seqs_combined_filtered, ppgi_taxonomy
+  ),
+  plastome_genes_raw = filter_sra_plastome_genes(
+    plastome_genes_extracted, sra_plastome_misid,
+    min_loci = 20
   ),
   # Combine plastome metadata and sequences, filter to best accession per taxon
   plastome_seqs_combined_filtered = select_plastome_seqs(

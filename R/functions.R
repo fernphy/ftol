@@ -11643,3 +11643,243 @@ get_docker_tag <- function() {
 last_error <- function() {
   tar_progress() |> dplyr::filter(progress == "errored")
 }
+
+# SRA plastid data ----
+# Plastid contigs assembled from public SRA runs by the sra_scan project
+# (_targets_sra.R, fernphy/ftol#44) enter the plastome track here, treated
+# like GenBank plastome accessions with the run accession as `accession`.
+
+#' Is an accession an SRA run (SRR/ERR/DRR)?
+#'
+#' @param x Character vector of accessions
+#' @return Logical vector
+is_sra_run <- function(x) {
+  stringr::str_detect(x, "^[SED]RR[0-9]+$")
+}
+
+#' Format SRA plastid metadata like GenBank plastome metadata
+#'
+#' Keeps runs that assembled and were released by the GenBank cutoff date,
+#' so a release stays reproducible against its GenBank cutoff. Drops runs
+#' not identified to species ("sp.", "cf.", "aff.", "nr."; e.g. NCBI
+#' placeholder taxa like "Goniopteris cf. retroflexa GB-2020"), which can't
+#' be resolved to a species name.
+#'
+#' @param sra_meta Contents of data_raw/sra/sra_plastid_metadata.csv,
+#'   written by export_sra_contigs()
+#' @param date_cutoff GenBank cutoff date, "YYYY/MM/DD"
+#' @param template GenBank plastome metadata (plastome_metadata_raw_all);
+#'   the output's column types are matched to it
+#' @return Tibble with the columns of `template`
+format_sra_plastome_metadata <- function(sra_meta, date_cutoff, template) {
+  cutoff <- as.Date(date_cutoff, format = "%Y/%m/%d")
+  assertthat::assert_that(!is.na(cutoff))
+  res <- sra_meta %>%
+    filter(
+      status == "ok",
+      as.Date(substr(ReleaseDate, 1, 10)) <= cutoff,
+      !stringr::str_detect(ScientificName, "\\b(sp|cf|aff|nr)\\.")
+    ) %>%
+    transmute(
+      gi = NA,
+      accession = Run,
+      taxid = TaxID,
+      title = glue::glue(
+        "{ScientificName} SRA run ({LibraryStrategy}), ",
+        "plastid contigs assembled from off-target reads"
+      ),
+      subtype = "bioproject|biosample|sample_name",
+      subname = paste(BioProject, BioSample, SampleName, sep = "|"),
+      slen = contig_bp
+    )
+  # (base checks: assertr errors on zero-row input, e.g. before any scan)
+  assertthat::assert_that(
+    !anyDuplicated(res$accession), all(is_sra_run(res$accession))
+  )
+  # Match column types to the GenBank metadata so bind_rows() works
+  for (col in names(template)) {
+    res[[col]] <- methods::as(res[[col]], class(template[[col]])[1])
+  }
+  select(res, all_of(names(template)))
+}
+
+#' Load SRA plastid contigs as a seqtbl
+#'
+#' @param contigs_file Path to data_raw/sra/sra_plastid_contigs.fasta
+#' @param runs SRA runs to keep; other accessions are ignored
+#' @return seqtbl (columns accession, seq), one row per contig, named
+#'   `<run>_c<i>`
+load_sra_contigs <- function(contigs_file, runs) {
+  runs <- runs[is_sra_run(runs)]
+  # Before the first scan exports anything the file is empty
+  if (length(runs) == 0 || file.size(contigs_file) == 0) {
+    return(tibble::tibble(accession = character(), seq = list()))
+  }
+  contigs <- ape::read.FASTA(contigs_file)
+  contig_runs <- stringr::str_remove(names(contigs), "_c[0-9]+$")
+  dnabin_to_seqtbl(contigs[contig_runs %in% runs])
+}
+
+#' Collapse loci extracted from SRA contigs to one sequence per run
+#'
+#' An SRA run has many contigs (`<run>_c<i>`) where a GenBank plastome has
+#' one record, so after extraction a run can have several hits per locus.
+#' Keep the hit with the most non-missing bases, and rename it to the run.
+#' GenBank accessions pass through unchanged.
+#'
+#' @param plastome_genes_raw Output of clean_extract_res()
+#' @return Tibble like the input, unique by accession and target
+collapse_sra_contigs <- function(plastome_genes_raw) {
+  is_contig <- stringr::str_detect(
+    plastome_genes_raw$accession, "^[SED]RR[0-9]+_c[0-9]+$"
+  )
+  sra <- plastome_genes_raw[is_contig, ] %>%
+    mutate(
+      accession = stringr::str_remove(accession, "_c[0-9]+$"),
+      n_bases = map_dbl(seq, ~ count_non_missing(.[1]))
+    ) %>%
+    group_by(accession, target) %>%
+    slice_max(n_bases, n = 1, with_ties = FALSE) %>%
+    ungroup() %>%
+    select(-n_bases) %>%
+    # Rename the DNAbin inside each seq so it matches the run accession
+    mutate(seq = map2(seq, accession, function(s, acc) {
+      names(s) <- acc
+      s
+    }))
+  bind_rows(plastome_genes_raw[!is_contig, ], sra) %>%
+    assert_rows(col_concat, is_uniq, accession, target)
+}
+
+#' Flag SRA runs whose plastid sequences don't match their labelled family
+#'
+#' SRA samples have not been vetted the way GenBank plastomes usually are
+#' (the #44 prototype found 1 mislabelled run in 20). Each SRA run's coding
+#' loci that are also in the Sanger dataset are BLASTed against the Sanger
+#' sequences for that locus. As in detect_rogues(), a locus is flagged when
+#' its top 3 hits are all in one family that differs from the run's family
+#' (Cyatheales and Saccolomatineae count as one family each). A run is
+#' flagged when at least half of its checked loci are.
+#'
+#' @param plastome_genes Output of collapse_sra_contigs()
+#' @param plastome_metadata_renamed Plastome metadata with resolved species
+#' @param sanger_seqs Sanger sequences (sanger_seqs_combined_filtered)
+#' @param ppgi_taxonomy Genus-level and higher taxonomy
+#' @param loci Loci to check
+#' @return Tibble with one row per checked SRA run: accession, species,
+#'   family, n_loci_checked, n_loci_flagged, hit_families, flagged
+flag_sra_misidentified <- function(plastome_genes, plastome_metadata_renamed,
+                                   sanger_seqs, ppgi_taxonomy,
+                                   loci = c("rbcL", "matK", "atpA", "atpB",
+                                            "rps4")) {
+  tax <- mutate(
+    ppgi_taxonomy,
+    family = case_when(
+      order == "Cyatheales" ~ "Cyatheales",
+      suborder == "Saccolomatineae" ~ "Saccolomatineae",
+      TRUE ~ family
+    )
+  ) %>%
+    select(genus, family)
+
+  sra_genes <- plastome_genes %>%
+    filter(is_sra_run(accession), target %in% loci) %>%
+    inner_join(
+      select(plastome_metadata_renamed, accession, species),
+      by = "accession"
+    ) %>%
+    mutate(genus = stringr::str_remove(species, "_.*")) %>%
+    left_join(tax, by = "genus")
+
+  empty <- tibble::tibble(
+    accession = character(), species = character(), family = character(),
+    n_loci_checked = integer(), n_loci_flagged = integer(),
+    hit_families = character(), flagged = logical()
+  )
+  if (nrow(sra_genes) == 0) return(empty)
+
+  wd <- tempfile("sra_misid_")
+  fs::dir_create(wd)
+  on.exit(fs::dir_delete(wd), add = TRUE)
+
+  hits <- map_df(intersect(loci, unique(sra_genes$target)), function(locus) {
+    ref <- filter(sanger_seqs, target == locus)
+    query <- filter(sra_genes, target == locus)
+    if (nrow(ref) == 0 || nrow(query) == 0) return(NULL)
+    ref_dna <- do.call(c, unname(ref$seq))
+    names(ref_dna) <- paste(ref$genus, ref$accession, sep = "|")
+    query_dna <- do.call(c, unname(query$seq))
+    names(query_dna) <- query$accession
+    ref_path <- fs::path(wd, paste0(locus, "_ref.fa"))
+    query_path <- fs::path(wd, paste0(locus, "_query.fa"))
+    ape::write.FASTA(ape::del.gaps(ref_dna), ref_path)
+    ape::write.FASTA(ape::del.gaps(query_dna), query_path)
+    out <- processx::run(
+      "blastn",
+      c("-query", query_path, "-subject", ref_path,
+        "-outfmt", "6 qseqid sseqid evalue bitscore",
+        "-max_target_seqs", "10", "-evalue", "1e-20")
+    )$stdout
+    if (!nzchar(out)) return(NULL)
+    readr::read_tsv(
+      I(out), col_names = c("accession", "sseqid", "evalue", "bitscore"),
+      col_types = "ccdd"
+    ) %>%
+      mutate(target = locus)
+  })
+  if (nrow(hits) == 0) return(empty)
+
+  locus_flags <- hits %>%
+    # Best HSP per query-subject pair, then the top 3 subjects
+    group_by(accession, target, sseqid) %>%
+    slice_max(bitscore, n = 1, with_ties = FALSE) %>%
+    group_by(accession, target) %>%
+    arrange(desc(bitscore), evalue, sseqid, .by_group = TRUE) %>%
+    slice_head(n = 3) %>%
+    mutate(s_genus = stringr::str_remove(sseqid, "\\|.*")) %>%
+    left_join(rename(tax, s_genus = genus, s_family = family),
+              by = "s_genus") %>%
+    summarize(
+      n_family = n_distinct(s_family),
+      s_family = paste(sort(unique(s_family)), collapse = ", "),
+      .groups = "drop"
+    ) %>%
+    left_join(
+      distinct(sra_genes, accession, species, family), by = "accession"
+    ) %>%
+    mutate(
+      locus_flag = n_family == 1 & !is.na(family) & s_family != family
+    )
+
+  locus_flags %>%
+    group_by(accession, species, family) %>%
+    summarize(
+      n_loci_checked = n(),
+      n_loci_flagged = sum(locus_flag),
+      hit_families = paste(
+        unique(s_family[locus_flag]), collapse = "; "
+      ),
+      .groups = "drop"
+    ) %>%
+    mutate(flagged = n_loci_flagged >= n_loci_checked / 2)
+}
+
+#' Drop SRA runs that are misidentified or have too few loci
+#'
+#' GenBank accessions pass through unchanged; select_plastome_seqs() then
+#' applies the usual missing-data filters to everything.
+#'
+#' @param plastome_genes Output of collapse_sra_contigs()
+#' @param sra_misid Output of flag_sra_misidentified()
+#' @param min_loci Minimum number of loci an SRA run must have
+#' @return Filtered plastome_genes
+filter_sra_plastome_genes <- function(plastome_genes, sra_misid,
+                                      min_loci = 20) {
+  flagged <- sra_misid$accession[sra_misid$flagged]
+  too_few <- plastome_genes %>%
+    filter(is_sra_run(accession)) %>%
+    count(accession) %>%
+    filter(n < min_loci) %>%
+    pull(accession)
+  filter(plastome_genes, !accession %in% c(flagged, too_few))
+}

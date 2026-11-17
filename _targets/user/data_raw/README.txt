@@ -1,4 +1,4 @@
-This README.txt file was generated on 2026-09-12 by Joel Nitta
+This README.txt file was generated on 2026-11-17 by Joel Nitta
 
 --------------------------------------------------------------------------------
 
@@ -135,7 +135,7 @@ accs_exclude.csv: GenBank accessions to exclude from analysis.
 
 Number of variables: 3
 
-Number of cases/rows: 93
+Number of cases/rows: 96
 
 Variable list:
 
@@ -147,7 +147,7 @@ Missing data codes: No missing data.
 
 Specialized formats or other abbreviations used: None.
 
-MD5 checksum: 619a53c2bd93fe539d237cb70e0b3916
+MD5 checksum: 0ca5d18a0fcf8c911de5978d58b8299b
 
 --------------------------------------------------------------------------------
 

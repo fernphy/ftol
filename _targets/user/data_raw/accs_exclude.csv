@@ -92,3 +92,6 @@ PX170254,plastome,Supposed to be Davallia but blasts to Drynaria
 JN572240,trnL-trnF,The name Christella molliuscula is ambiguous https://github.com/pteridogroup/ppg/issues/143
 JN572323,rbcL,The name Christella molliuscula is ambiguous https://github.com/pteridogroup/ppg/issues/143
 PV391896,plastome,Supposed to be Leucostegia immersa but all seven loci match Davallia (~D. tyermanni); Sanger accs MZ957* place correctly with Hypodematium
+ERR5529585,plastome,SRA run; Asplenium trichomanes subsp. inexpectans is a synonym of Asplenium inexpectans (Lovis) Landolt which is illegitimate in PPG 2.1.0 so it does not resolve
+SRR11786294,plastome,SRA run; Lophosoria revoluta (no author) is not in PPG 2.1.0
+SRR11786327,plastome,SRA run; Lophosoria christii (no author) is not in PPG 2.1.0
