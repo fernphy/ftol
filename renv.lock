@@ -4370,28 +4370,20 @@
     },
     "taxastand": {
       "Package": "taxastand",
-      "Version": "2.0.0",
+      "Version": "2.0.0.9000",
       "Source": "GitHub",
       "RemoteType": "github",
       "RemoteHost": "api.github.com",
       "RemoteRepo": "taxastand",
       "RemoteUsername": "joelnitta",
-      "RemotePkgRef": "joelnitta/taxastand@2c95f48a80379fd25b29486070903ea97156f777",
-      "RemoteRef": "2c95f48a80379fd25b29486070903ea97156f777",
-      "RemoteSha": "2c95f48a80379fd25b29486070903ea97156f777",
+      "RemotePkgRef": "joelnitta/taxastand@045008c79b4f16c57751ca7a8cf36392a8670df2",
+      "RemoteRef": "045008c79b4f16c57751ca7a8cf36392a8670df2",
+      "RemoteSha": "045008c79b4f16c57751ca7a8cf36392a8670df2",
       "Requirements": [
         "R",
-        "assertr",
         "assertthat",
-        "digest",
-        "dplyr",
-        "fs",
-        "glue",
-        "magrittr",
-        "tibble",
-        "tidyr"
-      ],
-      "Hash": "4b3b450e9d1628ad4be31b6cfa709cc5"
+        "digest"
+      ]
     },
     "taxize": {
       "Package": "taxize",

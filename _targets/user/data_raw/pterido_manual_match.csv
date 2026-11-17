@@ -330,3 +330,7 @@ Ophioglossum austroasiaticum Nishida,Ophioglossum austroasiaticum M.Nishida,auth
 Ophioglossum thermale var. nipponicum (Miyabe & Kudo) Nishida,Ophioglossum thermale var. nipponicum (Miyabe & Kudo) M.Nishida,author variant (PPG 2.1.0)
 Cyathea boiviniiformis Rakotondr. & Janssen,Gymnosphaera boivinii (Mett. ex Ettingsh.) Tardieu,superfluous synonym in PPG 2.1.0; map to its accepted name
 Davallia mariesii H.J.Veitch,Davallia bullata Wall. ex Hook.,unchecked in PPG 2.1.0 (synonym of D. bullata in 2.0.0)
+Botrychium ternatum var. ternatum,Botrychium ternatum (Thunb.) Sw.,ambiguous canonical match (taxastand 2.0.0.9000); NCBI's B. ternatum is (Thunb.) Sw. not the Hook. & Baker homonym
+Ctenitis crinita var. crinita,Ctenitis crinita (Poir.) Ching,ambiguous canonical match (taxastand 2.0.0.9000); PPG 2.1.0 has two accepted records (Ching and Tardieu)
+Dicksonia youngiae C.Moore ex Baker,Dicksonia youngiae Hook. & Baker,ambiguous canonical match (taxastand 2.0.0.9000); PPG 2.1.0 has two accepted records
+Pteris oppositipinnata Fee,Pteris oppositipinnata Fée,taxastand 2.0.0.9000 auto_punct picks only the synonym Pteris oppositi-pinnata Fée (= Ormopteris pinnata)

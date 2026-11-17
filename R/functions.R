@@ -491,11 +491,10 @@ create_patel_inclusion_list <- function(
   # Resolve names
   patel_name_resolve_res <- ts_resolve_names(
     query = patel_accs$raw_name,
-    ref_taxonomy = thelyp_tax_ref,
+    ref = thelyp_tax_ref,
     max_dist = 5,
-    match_no_auth = TRUE,
     match_canon = TRUE,
-    collapse_infra = TRUE,
+    match_autonyms = TRUE,
     tbl_out = TRUE
   )
 
@@ -522,9 +521,11 @@ create_patel_inclusion_list <- function(
   # Join resolved names to original accs, select synonyms based on
   # that with most sequences, filter to only accessions in superCRUNCH data
   patel_accs %>%
-    # add resolved names
+    # add resolved names (distinct: taxastand >= 2.0.0.9000 returns every
+    # matching record, e.g. two authors of one synonym; if they resolve to
+    # different taxa, is_uniq() below still stops)
     left_join(
-      select(patel_name_match_parsed, raw_name = query, taxon),
+      distinct(select(patel_name_match_parsed, raw_name = query, taxon)),
       by = "raw_name"
     ) %>%
     assert(not_na, taxon) %>%
@@ -2939,7 +2940,9 @@ define_varieties_to_keep = function() {
 inspect_ts_results <- function(match_results_resolved_all) {
   # - Fuzzily-matched names
   match_results_resolved_all %>%
-    filter(match_type == "auto_fuzzy") %>%
+    # (taxastand >= 2.0.0.9000: queries without an author give
+    # "auto_fuzzy_canon")
+    filter(match_type %in% c("auto_fuzzy", "auto_fuzzy_canon")) %>%
     select(query, matched_name, matched_status) %>%
     mutate(
       rgnparser::gn_parse_tidy(query) %>%
@@ -2978,6 +2981,22 @@ inspect_ts_results <- function(match_results_resolved_all) {
         select(query) %>%
         unique() %>%
         arrange(query)
+    ) %>%
+    # - Ambiguous names: matched several reference records (taxastand >=
+    #   2.0.0.9000 returns all of them), so none was resolved. Without this
+    #   they would silently drop out. Fix with a row in
+    #   pterido_manual_match.csv.
+    bind_rows(
+      match_results_resolved_all %>%
+        group_by(query) %>%
+        filter(
+          all(is.na(resolved_name)),
+          n_distinct(matched_name, na.rm = TRUE) > 1
+        ) %>%
+        ungroup() %>%
+        distinct(query) %>%
+        arrange(query) %>%
+        mutate(taxonRemarks = "ambiguous match")
     )
 }
 
@@ -5579,10 +5598,9 @@ concatenate_genes <- function(dna_list) {
 #' @param plastome_metadata Dataframe with column "species" containing
 #' original species names from GenBank
 #' @param plastome_outgroups Dataframe with metadata on outgroups
-#' @param ref_names_parsed Dataframe with parsed scientific names for taxonomic name resolution
-#' of fern species; output of ts_parse_names()
-#' @param ref_names_data Reference data for taxonomic name resolution of fern species
-#' extracted from Catalog of Life data; output of extract_fow_from_col()
+#' @param ref Reference taxonomy of fern species for taxonomic name
+#' resolution; output of taxastand::ts_optimize_ref() (or a dataframe in
+#' Darwin Core format)
 #' @param manual_matches Manually matched names
 #'
 #' @return Dataframe; plastome_metadata with new column `accepted_name` and `species`
@@ -5593,8 +5611,7 @@ resolve_pterido_plastome_names <- function(
   plastome_ncbi_names_raw,
   plastome_metadata_raw,
   plastome_outgroups,
-  ref_names_parsed,
-  ref_names_data,
+  ref,
   manual_matches
 ) {
   ### outgroups ###
@@ -5692,12 +5709,11 @@ resolve_pterido_plastome_names <- function(
   # Match names to world ferns
   match_results_plastome <- ts_match_names(
     query = unique(plastome_names_query$query_name),
-    reference = ref_names_parsed,
+    ref = ref,
     manual_match = plastome_manual_match,
     max_dist = 5,
-    match_no_auth = TRUE,
     match_canon = TRUE,
-    collapse_infra = TRUE
+    match_autonyms = TRUE
   ) |>
     # Exclude samples only identified to species
     filter(
@@ -5707,9 +5723,10 @@ resolve_pterido_plastome_names <- function(
   # Resolve synonyms
   match_results_plastome_resolved <- ts_resolve_names(
     match_results_plastome,
-    ref_names_data
+    ref
   ) %>%
-    assert(not_na, everything()) %>%
+    # (`dist` is only filled for fuzzy matches)
+    assert(not_na, -dist) %>%
     # Make sure no names detected by fuzzy match
     # (all names should have already been inspected and added to
     # plastome_manual_match)

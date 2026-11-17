@@ -31,26 +31,29 @@ ppg_raw  <- step("load_ppg", load_ppg(ver))
 ppg_full <- step("modify_ppg (stale workarounds collide?)", modify_ppg(ppg_raw))
 if (is.null(ppg_full)) quit(save = "no")
 ppg_db   <- step("format_ppg_for_ts", format_ppg_for_ts(ppg_full))
-ref      <- ts_parse_names(unique(ppg_db$scientificName), tbl_out = TRUE, quiet = TRUE)
-cat("  ref names:", nrow(ref), " ppg_db rows:", nrow(ppg_db), "\n")
+ref      <- ts_optimize_ref(ppg_db)   # as target ppg_ref
+cat("  ref names:", length(ref$names), " ppg_db rows:", nrow(ppg_db), "\n")
 mm <- read_csv("_targets/user/data_raw/pterido_manual_match.csv", show_col_types = FALSE)
-miss <- setdiff(mm$match, ref$name)
+miss <- setdiff(mm$match, ref$names)
 cat("  manual-match TARGETS missing from reference:", length(miss), "\n"); if (length(miss)) print(head(miss, 15))
 # --- plastome
 args <- list(plastome_ncbi_names_raw = tar_read(plastome_ncbi_names_raw), plastome_metadata_raw = tar_read(plastome_metadata_raw),
-             plastome_outgroups = tar_read(plastome_outgroups), ref_names_parsed = ref, ref_names_data = ppg_db, manual_matches = mm)
+             plastome_outgroups = tar_read(plastome_outgroups), ref = ref, manual_matches = mm)
 src <- readLines("R/functions.R"); st <- grep("^resolve_pterido_plastome_names <- ", src)
 en <- st + which(src[(st + 1):length(src)] == "}")[1]; fn <- src[st:en]; cut <- grep("### Combine results ###", fn)
 f <- eval(parse(text = paste(c(fn[seq_len(cut - 1)], "  match_results_plastome_resolved", "}"), collapse = "\n")))
+# also disable its assert() (only in this function), so ambiguous names are listed below
+environment(f) <- list2env(list(assert = function(data, ...) data), parent = globalenv())
+# (an NA resolved_name means an ambiguous match: several records)
 pl <- step("plastome resolution", do.call(f, args))
-if (!is.null(pl)) { bad <- pl |> filter(str_detect(match_type, "fuzzy|no_match")); cat("  plastome names:", nrow(pl), " fuzzy/no_match:", nrow(bad), "\n"); if (nrow(bad)) print(as.data.frame(select(bad, query, match_type, matched_name)), right = FALSE) }
+if (!is.null(pl)) { bad <- pl |> filter(str_detect(match_type, "fuzzy|no_match") | is.na(resolved_name)); cat("  plastome names:", nrow(pl), " fuzzy/no_match/unresolved:", nrow(bad), "\n"); if (nrow(bad)) print(as.data.frame(select(bad, query, match_type, matched_name)), right = FALSE) }
 # --- sanger checkpoint
 q <- tar_read(ncbi_names_query); vk <- define_varieties_to_keep()
-m <- function(query) ts_match_names(query = query, reference = ref, manual_match = mm, max_dist = 5, match_no_auth = TRUE, match_canon = TRUE, collapse_infra = TRUE, collapse_infra_exclude = vk)
+m <- function(query) ts_match_names(query = query, ref = ref, manual_match = mm, max_dist = 5, match_canon = TRUE, match_autonyms = TRUE, match_autonyms_exclude = vk)
 sg <- step("sanger rounds + inspect", {
-  q1 <- select_ncbi_names_round_1(q); r1 <- ts_resolve_names(m(q1$scientific_name), ppg_db)
-  q2 <- select_ncbi_names_round_2(r1, q); r2 <- ts_resolve_names(m(q2$scientific_name), ppg_db)
-  q3 <- select_ncbi_names_round_3(r1, r2, q); r3 <- ts_resolve_names(m(q3$species), ppg_db)
+  q1 <- select_ncbi_names_round_1(q); r1 <- ts_resolve_names(m(q1$scientific_name), ref)
+  q2 <- select_ncbi_names_round_2(r1, q); r2 <- ts_resolve_names(m(q2$scientific_name), ref)
+  q3 <- select_ncbi_names_round_3(r1, r2, q); r3 <- ts_resolve_names(m(q3$species), ref)
   inspect_ts_results(combined_match_results(ncbi_names_query = q, r1, r2, r3))
 })
 if (!is.null(sg)) { cat("  pterido_names_to_inspect rows:", nrow(sg), "\n"); if (nrow(sg)) print(as.data.frame(select(sg, query)), right = FALSE) }

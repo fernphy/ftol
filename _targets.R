@@ -170,27 +170,25 @@ tar_plan(
   ncbi_names_full = clean_ncbi_names(ncbi_names_raw),
   # Exclude invalid names (hybrids, taxa not identified to species level)
   ncbi_names_query = exclude_invalid_ncbi_names(ncbi_names_full),
-  # Parse reference names for taxastand
-  ppg_ref_names = ts_parse_names(
-    unique(ppg_db$scientificName),
-    tbl_out = TRUE, quiet = TRUE
-  ),
+  # Prepare the reference once for the repeated matching below (taxastand
+  # parses each genus the first time a query needs it). Used as `ref` for both
+  # ts_match_names() and ts_resolve_names().
+  ppg_ref = ts_optimize_ref(ppg_db),
   # Resolve names, round 1: NCBI accepted scientific names
   ncbi_names_query_round_1 = select_ncbi_names_round_1(ncbi_names_query),
   # - match names to reference
   match_results_raw_round_1 = ts_match_names(
     query = ncbi_names_query_round_1$scientific_name,
-    reference = ppg_ref_names,
+    ref = ppg_ref,
     manual_match = manual_matches,
     max_dist = 5,
-    match_no_auth = TRUE,
     match_canon = TRUE,
-    collapse_infra = TRUE,
-    collapse_infra_exclude = varieties_to_keep
+    match_autonyms = TRUE,
+    match_autonyms_exclude = varieties_to_keep
   ),
   # - resolve synonyms
   match_results_resolved_round_1 = ts_resolve_names(
-    match_results_raw_round_1, ppg_db
+    match_results_raw_round_1, ppg_ref
   ),
   # Resolve names, round 2: NCBI synonym scientific names
   ncbi_names_query_round_2 = select_ncbi_names_round_2(
@@ -198,14 +196,13 @@ tar_plan(
   ),
   match_results_raw_round_2 = ts_match_names(
     query = ncbi_names_query_round_2$scientific_name,
-    reference = ppg_ref_names,
+    ref = ppg_ref,
     manual_match = manual_matches,
-    max_dist = 5, match_no_auth = TRUE,
-    match_canon = TRUE, collapse_infra = TRUE,
-    collapse_infra_exclude = varieties_to_keep
+    max_dist = 5, match_canon = TRUE,
+    match_autonyms = TRUE, match_autonyms_exclude = varieties_to_keep
   ),
   match_results_resolved_round_2 = ts_resolve_names(
-    match_results_raw_round_2, ppg_db
+    match_results_raw_round_2, ppg_ref
   ),
   # Resolve names, round 3: NCBI species without author
   ncbi_names_query_round_3 = select_ncbi_names_round_3(
@@ -214,14 +211,13 @@ tar_plan(
   ),
   match_results_raw_round_3 = ts_match_names(
     query = ncbi_names_query_round_3$species,
-    reference = ppg_ref_names,
+    ref = ppg_ref,
     manual_match = manual_matches,
-    max_dist = 5, match_no_auth = TRUE,
-    match_canon = TRUE, collapse_infra = TRUE,
-    collapse_infra_exclude = varieties_to_keep
+    max_dist = 5, match_canon = TRUE,
+    match_autonyms = TRUE, match_autonyms_exclude = varieties_to_keep
   ),
   match_results_resolved_round_3 = ts_resolve_names(
-    match_results_raw_round_3, ppg_db
+    match_results_raw_round_3, ppg_ref
   ),
   # Combine name resolution results
   # match_results_resolved_all_auto =
@@ -414,8 +410,7 @@ tar_plan(
     plastome_ncbi_names_raw,
     plastome_metadata_raw,
     plastome_outgroups,
-    ref_names_parsed = ppg_ref_names,
-    ref_names_data = ppg_db,
+    ref = ppg_ref,
     manual_matches = manual_matches
   ),
   # Extract plastome sequences

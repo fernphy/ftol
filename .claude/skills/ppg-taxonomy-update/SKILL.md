@@ -1,6 +1,6 @@
 ---
 name: ppg-taxonomy-update
-description: Fix the taxonomy / name-resolution errors that block `targets::tar_make()` after the PPG taxonomic database is bumped to a new version in `_targets.R` (`load_ppg(ver = ...)`). Covers stale workarounds in `modify_ppg()`, broken `match` targets in `pterido_manual_match.csv`, `unchecked` names needing `format_ppg_for_ts()` `recs_keep` exceptions, the inline `plastome_manual_match` list, the `create_patel_inclusion_list()` name repairs, and the `pterido_names_to_inspect` / `ncbi_accepted_names_map` human-review checkpoint. Use when a GenBank/PPG update makes the pipeline error in `modify_ppg`, `ppg_db`, `ppg_ref_names`, `match_results_raw_round_*`, `plastome_metadata_renamed`, `patel_inclusion_list`, or `ncbi_accepted_names_map`.
+description: Fix the taxonomy / name-resolution errors that block `targets::tar_make()` after the PPG taxonomic database is bumped to a new version in `_targets.R` (`load_ppg(ver = ...)`). Covers stale workarounds in `modify_ppg()`, broken `match` targets in `pterido_manual_match.csv`, `unchecked` names needing `format_ppg_for_ts()` `recs_keep` exceptions, the inline `plastome_manual_match` list, the `create_patel_inclusion_list()` name repairs, and the `pterido_names_to_inspect` / `ncbi_accepted_names_map` human-review checkpoint. Use when a GenBank/PPG update makes the pipeline error in `modify_ppg`, `ppg_db`, `ppg_ref`, `match_results_raw_round_*`, `plastome_metadata_renamed`, `patel_inclusion_list`, or `ncbi_accepted_names_map`.
 user-invocable: true
 ---
 
@@ -8,7 +8,7 @@ user-invocable: true
 
 Each new GenBank release goes with a newer PPG (Pteridophyte Phylogeny Group) taxonomy.
 Bumping `ppg_raw = load_ppg(ver = "0.0.0.9xxx")` in `_targets.R` rebuilds `ppg_full`,
-`ppg_db`, `ppg_ref_names` and every name-resolution target, and that reliably surfaces the
+`ppg_db`, `ppg_ref` and every name-resolution target, and that reliably surfaces the
 same handful of failure modes: workarounds baked into the code for problems PPG has since
 fixed, and `pterido_manual_match.csv` rows whose target name PPG has since renamed or
 removed. This skill walks each one in the order the pipeline hits it. `docs/updating.md`
@@ -59,13 +59,15 @@ format_ppg_for_ts()      drop names that aren't accepted/synonym or have a bad
   │                      nomenclaturalStatus; `recs_keep` is the taxonID allow-list
   │                      that survives that filter anyway                    → ppg_db
   │
-ts_parse_names(unique(ppg_db$scientificName))                                → ppg_ref_names
+ts_optimize_ref(ppg_db)  prepared once, used as `ref` for match + resolve     → ppg_ref
   │
-ts_match_names(query = <NCBI names>, reference = ppg_ref_names,
+ts_match_names(query = <NCBI names>, ref = ppg_ref,
   │            manual_match = manual_matches)   ← manual_matches = pterido_manual_match.csv
   │            → match_results_raw_round_1/2/3 → …_resolved_… → match_results_resolved_all
   │
-inspect_ts_results()     collect every auto_fuzzy / no_match name            → pterido_names_to_inspect
+inspect_ts_results()     collect every auto_fuzzy / auto_fuzzy_canon / no_match
+  │                      name, and every ambiguous one (matched several
+  │                      records, so not resolved)                           → pterido_names_to_inspect
   │
 make_ncbi_accepted_names_map(strict = TRUE)   errors unless the above is 0 rows
 ```
@@ -110,7 +112,7 @@ source("R/functions.R")
 ppg_raw  <- load_ppg(ver = "0.0.0.9xxx")     # or readr::read_csv the /tmp file + the
 ppg_full <- modify_ppg(ppg_raw)              #   scientificNameAuthorship join load_ppg does
 ppg_db   <- format_ppg_for_ts(ppg_full)
-ref      <- ts_parse_names(unique(ppg_db$scientificName), tbl_out = TRUE, quiet = TRUE)
+ref      <- ts_optimize_ref(ppg_db)               # = target ppg_ref
 mm       <- read_csv("_targets/user/data_raw/pterido_manual_match.csv", show_col_types = FALSE)
 ```
 
@@ -269,7 +271,7 @@ replacement) and refile properly — don't leave both open.
 ## Failure 2 — `ts_match_names()`: "manually matched reference names not in reference data"
 
 Every `match` value in `pterido_manual_match.csv` **and** the inline `plastome_manual_match`
-list must exist verbatim in `ppg_ref_names$name` (i.e. `unique(ppg_db$scientificName)`,
+list must exist verbatim in `ppg_ref$names` (i.e. `unique(ppg_db$scientificName)`,
 authorship included). PPG renames things between releases (orthography `-us`→`-os`,
 adding `×` hybrid signs, author-string edits) and the old target vanishes. This one error
 blocks **both** `plastome_metadata_renamed` and `match_results_raw_round_1`.
@@ -284,10 +286,12 @@ setdiff(<inline plastome_manual_match>$match, ref$name)        # inline tibble
 For each offender, decide:
 
 - **Query now matches on its own** — test
-  `ts_match_names("<query>", unique(ppg_db$scientificName), max_dist = 5,
-  match_no_auth = TRUE, match_canon = TRUE, collapse_infra = TRUE, simple = TRUE)`.
-  If `match_type` is `exact` / `auto_noauth` / `auto_punct` / `auto_basio*` / `auto_exin-`
-  (anything but `auto_fuzzy` / `no_match`), delete the CSV row.
+  `ts_match_names("<query>", ts_optimize_ref(ppg_db), max_dist = 5,
+  match_canon = TRUE, match_autonyms = TRUE, simple = TRUE)`.
+  If `match_type` is `exact` / `auto_canon` / `auto_punct` / `auto_basio*` / `auto_exin-`
+  / `auto_orthvar` / `autonym` (anything but `auto_fuzzy*` / `no_match`) **and** it
+  returns a single record, delete the CSV row. Several records means the match is
+  ambiguous and resolves to nothing (see Failure 6).
 - **Target was renamed** — `grep` the new csv for the taxon, update `match` to the current
   string (e.g. `Lindsaeosoria × flynnii W.H.Wagner` → `× Lindsaeosoria × flynnii W.H.Wagner`).
 - **Target became `unchecked`** — see Failure 3.
@@ -299,7 +303,7 @@ pointing elsewhere.
 ## Failure 3 — a manual-match target is an `unchecked` PPG name
 
 `format_ppg_for_ts()` keeps only `taxonomicStatus %in% c("accepted","synonym")` (plus a few
-`nomenclaturalStatus` exclusions), so an `unchecked` name never reaches `ppg_ref_names` and
+`nomenclaturalStatus` exclusions), so an `unchecked` name never reaches `ppg_ref` and
 can't be a `match` target. If you *want* to resolve a query to that name (rather than to
 whatever accepted name it should fold into), add its `taxonID` to the `recs_keep` tibble
 inside `format_ppg_for_ts()`, with a `# Scientific name` comment like the existing rows.
@@ -325,8 +329,8 @@ still unresolved *and* not already handled by the CSV.
 ```r
 q  <- unique(<plastome_names_query>$query_name)   # rebuild as in the function, or
                                                  # tar_read a cached copy if fresh enough
-bad <- ts_match_names(q, ref, max_dist = 5, match_no_auth = TRUE, match_canon = TRUE,
-                      collapse_infra = TRUE, simple = TRUE) |>
+bad <- ts_match_names(q, ref, max_dist = 5, match_canon = TRUE,
+                      match_autonyms = TRUE, simple = TRUE) |>
   filter(!str_detect(query, " sp\\.$"), str_detect(match_type, "fuzzy|no_match")) |>
   distinct(query) |> pull(query)
 setdiff(bad, mm$query)     # → these must stay in the inline list; drop the rest
@@ -348,7 +352,7 @@ epithet — it comes back `no_match`, so it must be an explicit `case_when` line
 Diagnose: run `create_patel_inclusion_list(path_to_patel_data = contentid::resolve(
 "hash://sha256/233607dc3945dc0f764c44d1171f8bd8bdfe50c4028c9c44e82965e5a5f11fdc",
 registries = "local.tsv"), tax_ref = <fresh ppg_db>)`; it errors on the first `no_match`.
-Or inspect: `ts_resolve_names(query = <patel_accs$raw_name>, ref_taxonomy = <ppg_db>, …) |>
+Or inspect: `ts_resolve_names(query = <patel_accs$raw_name>, ref = <ppg_db>, …) |>
 filter(is.na(matched_name) | str_detect(match_type, "fuzzy"))`. Add/fix the
 `raw_name == "<old>" ~ "<current PPG name incl author>"` line; the Patel `raw_name` is the
 `accepted_name` column of sheet 3 with underscores replaced by spaces.
@@ -367,6 +371,7 @@ every `auto_fuzzy` and `no_match` in `match_results_resolved_all`. Read it:
 | Name present but `taxonomicStatus == "unchecked"`, with a clear accepted equivalent | CSV row → the **accepted** name (e.g. `Stegnogramma centrochinensis …` → `Leptogramma centrochinensis Ching ex Y.X.Lin`). Or, to keep the literal name, `recs_keep` (Failure 3). |
 | Name genuinely absent from PPG, but the NCBI taxid has real GenBank sequences worth keeping (often a recently-described species; NCBI may tag it `(nom. ined.)`) | `dct_add_row()` in `modify_ppg()` — `taxonomicStatus = "accepted"`, `taxonRank = "species"`, `parentNameUsageID = "<genus taxonID>"`, `stamp_modified = FALSE`. Ask Joel to confirm accepted-vs-synonym if unclear. |
 | Absent from PPG, no data worth keeping | add the taxid's accessions to `_targets/user/data_raw/accs_exclude.csv` |
+| `taxonRemarks == "ambiguous match"`: the query matched several PPG records (two accepted copies of one name, or homonyms pointing to different species), so taxastand resolved none | `tar_read(match_results_resolved_all) \|> filter(query == "<q>")` lists the candidates; add a CSV row to the right one (seen with taxastand 2.0.0.9000: *Botrychium ternatum* var. *ternatum*, *Ctenitis crinita* var. *crinita*, *Dicksonia youngiae*) |
 
 The fuzzy matcher often lists several wrong candidates for one query plus the right `×`
 one — resolving the one real target clears all the rows for that query. To confirm you've
