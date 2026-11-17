@@ -1001,18 +1001,6 @@
       ],
       "Hash": "91926b135b1eac8617ad144dc5b9ac95"
     },
-    "autometric": {
-      "Package": "autometric",
-      "Version": "0.1.1",
-      "Source": "Repository",
-      "Repository": "CRAN",
-      "Requirements": [
-        "R",
-        "graphics",
-        "utils"
-      ],
-      "Hash": "68a78b268084ae92e1ca5a78096f6146"
-    },
     "backports": {
       "Package": "backports",
       "Version": "1.5.0",
@@ -1358,10 +1346,10 @@
     },
     "collections": {
       "Package": "collections",
-      "Version": "0.3.7",
+      "Version": "0.3.12",
       "Source": "Repository",
       "Repository": "CRAN",
-      "Hash": "90a0eda114ab0bef170ddbf5ef0cd93f"
+      "Hash": "43ebf25f5ad137028c241cfb791558ac"
     },
     "colorspace": {
       "Package": "colorspace",
@@ -1458,16 +1446,15 @@
     },
     "crew": {
       "Package": "crew",
-      "Version": "0.10.0",
+      "Version": "1.3.3",
       "Source": "Repository",
       "Repository": "CRAN",
       "Requirements": [
         "R",
         "R6",
-        "autometric",
         "cli",
+        "collections",
         "data.table",
-        "getip",
         "later",
         "mirai",
         "nanonext",
@@ -1481,7 +1468,7 @@
         "tools",
         "utils"
       ],
-      "Hash": "28744826095dc77228493deb10b43702"
+      "Hash": "1402ed8db7162e1941b5948c9bd5b729"
     },
     "crosstalk": {
       "Package": "crosstalk",
@@ -2130,16 +2117,6 @@
         "zip"
       ],
       "Hash": "ae855ad6d7be20dd7b05d43d25700398"
-    },
-    "getip": {
-      "Package": "getip",
-      "Version": "0.1-4",
-      "Source": "Repository",
-      "Repository": "CRAN",
-      "Requirements": [
-        "R"
-      ],
-      "Hash": "0e81e7f976441581680fa2ebc5866212"
     },
     "ggplot2": {
       "Package": "ggplot2",
@@ -2947,14 +2924,14 @@
     },
     "mirai": {
       "Package": "mirai",
-      "Version": "1.3.0",
+      "Version": "2.7.4",
       "Source": "Repository",
       "Repository": "CRAN",
       "Requirements": [
         "R",
         "nanonext"
       ],
-      "Hash": "ff6f40be1589f6e543ef6fdf964f3553"
+      "Hash": "45e4b42c218bf0ab6c0614ea4f4dc9da"
     },
     "mnormt": {
       "Package": "mnormt",
@@ -2997,13 +2974,13 @@
     },
     "nanonext": {
       "Package": "nanonext",
-      "Version": "1.3.0",
+      "Version": "1.10.4",
       "Source": "Repository",
       "Repository": "CRAN",
       "Requirements": [
         "R"
       ],
-      "Hash": "1a4e47d1ba5290b21ca87ac2a968bb5b"
+      "Hash": "5f4c9dcb013b6a303880754cb189ef14"
     },
     "narray": {
       "Package": "narray",
@@ -4364,7 +4341,7 @@
     },
     "targets": {
       "Package": "targets",
-      "Version": "1.8.0",
+      "Version": "1.12.0",
       "Source": "Repository",
       "Repository": "CRAN",
       "Requirements": [
@@ -4377,6 +4354,7 @@
         "data.table",
         "igraph",
         "knitr",
+        "prettyunits",
         "ps",
         "rlang",
         "secretbase",
@@ -4388,7 +4366,7 @@
         "vctrs",
         "yaml"
       ],
-      "Hash": "021ef38b55dac09df3c2c75befe54e8f"
+      "Hash": "b9bf718726baef9f03d1c306e80b78d4"
     },
     "taxastand": {
       "Package": "taxastand",
