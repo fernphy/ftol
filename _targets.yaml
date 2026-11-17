@@ -13,3 +13,7 @@ gb_download:
   script: _targets_gb.R
   store: _targets_gb_store
   reporter_make: summary
+sra_scan:
+  script: _targets_sra.R
+  store: _targets_sra_store
+  reporter_make: summary

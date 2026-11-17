@@ -262,6 +262,16 @@ RUN PATH="${PATH#$CONDA_DIR/bin:}" XML_CONFIG=/usr/bin/xml2-config \
 # "what the container does" with "when it runs", which doesn't hold up
 # outside a long-lived container (e.g. devcontainers, CI, image rebuilds).
 
+### SRA plastid scan tools (sra_scan project, fernphy/ftol#44) ###
+# Kept in their own env and NOT added to PATH: R/setup_sra_functions.R puts
+# /env/sra/bin on the PATH of each subprocess only, so these can't shadow
+# the BLAST, Python etc. the rest of the pipeline uses. Placed after the
+# renv layer so adding it does not invalidate the (slow) R package layers.
+RUN conda create --prefix /env/sra --yes \
+    -c conda-forge -c bioconda --override-channels \
+    sra-tools=3.4.1 bbmap=40.05 spades=4.3.0 && \
+  conda clean --all --yes
+
 ### gosu — used by entrypoint.sh to drop from root to host user ###
 RUN curl -fsSL https://github.com/tianon/gosu/releases/download/1.17/gosu-amd64 \
     -o /usr/local/bin/gosu \

@@ -56,8 +56,8 @@ ln -sf "$(basename "$LOG")" logs/tar_make_latest.log
 
 ## Log maintenance (keep `logs/` to what is current)
 
-`logs/` should hold only what is active: the two cron logs (`gb_download_cron.log`,
-`main_pipeline_cron.log`), the log of the run in progress and the `tar_make_latest.log`
+`logs/` should hold only what is active: the three cron logs (`gb_download_cron.log`,
+`main_pipeline_cron.log`, `sra_scan_cron.log`), the log of the run in progress and the `tar_make_latest.log`
 symlink. Everything else is history.
 
 - **Cron logs are rotated monthly by `logrotate`**, run from jnitta's crontab daily at

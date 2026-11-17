@@ -21,6 +21,7 @@ dockerd.pid
 make.o*
 _targets
 _targets_gb_store
+_targets_sra_store
 trash
 ftol_data
 ftolr
@@ -35,6 +36,7 @@ setup_gb.log
 logs
 .gb_download.lock
 .main_pipeline.lock
+.sra_scan.lock
 .secrets
 .env
 RELEASE_HANDOFF.md
