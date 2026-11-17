@@ -17,3 +17,7 @@ sra_scan:
   script: _targets_sra.R
   store: _targets_sra_store
   reporter_make: summary
+cs_investigation:
+  script: _targets_cs.R
+  store: _targets_cs_store
+  reporter_make: verbose

@@ -22,6 +22,7 @@ make.o*
 _targets
 _targets_gb_store
 _targets_sra_store
+_targets_cs_store
 trash
 ftol_data
 ftolr
