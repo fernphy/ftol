@@ -5059,13 +5059,18 @@ combine_sanger_plastome <- function(
   plastome_seqs_combined_filtered
 ) {
   sanger_accessions_selection %>%
-    # Remove any accessions in plastome data
-    anti_join(plastome_seqs_combined_filtered, by = "species") %>%
     # Convert to long form
     select(species, matches("accession")) %>%
     pivot_longer(names_to = "target", values_to = "accession", -species) %>%
     mutate(target = str_remove_all(target, "accession_")) %>%
     filter(!is.na(accession)) %>%
+    # Remove Sanger accessions for loci already in the plastome data. A
+    # plastome species keeps Sanger accessions only for loci its plastome
+    # lacks (common for sparsely sampled SRA runs)
+    anti_join(
+      distinct(plastome_seqs_combined_filtered, species, target),
+      by = c("species", "target")
+    ) %>%
     # Add DNA sequences: inner join drops anything missing a DNA sequence
     inner_join(
       select(sanger_seqs_combined_filtered, accession, seq, target),
@@ -8053,8 +8058,13 @@ make_long_acc_table <- function(
     assert(not_na, everything()) %>%
     assert_rows(col_concat, is_uniq, locus, accession) %>%
     mutate(outgroup = FALSE) %>%
-    # Remove species in plastome data
-    anti_join(plastome_data, by = "species") %>%
+    # Remove Sanger loci already in the plastome data (as in
+    # combine_sanger_plastome(): a plastome species keeps Sanger accessions
+    # only for loci its plastome lacks)
+    anti_join(
+      distinct(plastome_seqs_combined_filtered, species, locus = target),
+      by = c("species", "locus")
+    ) %>%
     # Add plastome species
     bind_rows(plastome_data) %>%
     arrange(outgroup, species, locus) %>%
@@ -11356,16 +11366,6 @@ write_fasta_gz_tar <- function(seqs, file, ...) {
   file
 }
 
-# Write phylogeny and return path
-write_tree_tar <- function(phy, file, ...) {
-  ape::write.tree(phy = phy, file = file, ...)
-  file
-}
-
-# Write CSV and return path
-write_csv_tar <- function(x, file, ...) {
-  readr::write_csv(x = x, file = file, ...)
-  file
 #' Collapse poorly supported nodes of a tree into polytomies
 #'
 #' Used to make the backbone constraint for the Sanger tree: only nodes of
@@ -11402,6 +11402,16 @@ collapse_low_support <- function(phy, min_support) {
   res
 }
 
+# Write phylogeny and return path
+write_tree_tar <- function(phy, file, ...) {
+  ape::write.tree(phy = phy, file = file, ...)
+  file
+}
+
+# Write CSV and return path
+write_csv_tar <- function(x, file, ...) {
+  readr::write_csv(x = x, file = file, ...)
+  file
 }
 
 #' Calculate base frequences *per sample* in an alignment
