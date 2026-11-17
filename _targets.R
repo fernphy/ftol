@@ -614,11 +614,15 @@ tar_plan(
     ),
     deployment = "main"
   ),
-  # write out as plastome tree to use as constraint
+  # write out plastome tree to use as constraint, keeping only nodes with
+  # UFBoot >= constraint_min_support (lower nodes become polytomies, so the
+  # Sanger data place the taxa in them, e.g. sparsely sampled SRA runs)
+  constraint_min_support = 90,
+  constraint_tree = collapse_low_support(plastome_tree, constraint_min_support),
   tar_file(
     constraint_tree_file,
     write_tree_tar(
-      plastome_tree,
+      constraint_tree,
       path(int_dir, "iqtree/constraint.tre")
     )
   ),

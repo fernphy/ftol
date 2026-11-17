@@ -44,6 +44,7 @@ tar_load(
     # change log
     changelog_ftol_data,
     # other
+    constraint_min_support,
     plastome_alignment,
     plastome_parts_table,
     plastome_tree_rooted,
@@ -170,8 +171,9 @@ The extracted sequences were aligned with MAFFT [@Katoh2002]. Phylogenetic
 analysis was done in two steps with maximum-likelihood in IQ-TREE [@Nguyen2015].
 First, a backbone phylogeny (ftol_plastome_con.tre) was inferred using a matrix
 from whole plastome sequences (ftol_plastome_alignment.fasta.gz). Next, the
-backbone tree was used as a constraint tree in ML analysis of the "Sanger"
-dataset (loci commonly obtained by Sanger sequencing;
+backbone tree, with nodes of less than `r constraint_min_support`% ultrafast
+bootstrap support collapsed, was used as a constraint tree in ML analysis of
+the "Sanger" dataset (loci commonly obtained by Sanger sequencing;
 ftol_sanger_alignment.fasta.gz); this resulted in a ML tree (ftol_sanger_ml.tre)
 and the extended majority-rule consenus of 1,000 bootstrap trees
 (ftol_sanger_con.tre). Molecular dating analysis was carried out separately on

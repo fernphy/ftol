@@ -11366,6 +11366,42 @@ write_tree_tar <- function(phy, file, ...) {
 write_csv_tar <- function(x, file, ...) {
   readr::write_csv(x = x, file = file, ...)
   file
+#' Collapse poorly supported nodes of a tree into polytomies
+#'
+#' Used to make the backbone constraint for the Sanger tree: only nodes of
+#' the plastome tree with at least `min_support` (UFBoot) are enforced, so
+#' the Sanger data place taxa within the collapsed nodes (e.g. sparsely
+#' sampled SRA runs).
+#'
+#' @param phy Phylogeny with support values as node labels (e.g. an IQ-TREE
+#'   consensus tree). Nodes without a numeric label (the root) are kept.
+#' @param min_support Numeric; nodes with lower support are collapsed.
+#'
+#' @return Phylogeny without branch lengths, with the support of the kept
+#'   nodes as node labels.
+#'
+collapse_low_support <- function(phy, min_support) {
+  assertthat::assert_that(inherits(phy, "phylo"))
+  assertthat::assert_that(assertthat::is.number(min_support))
+  n_tip <- ape::Ntip(phy)
+  support <- suppressWarnings(as.numeric(phy$node.label))
+  # Edge length 0 marks an edge to collapse, 1 one to keep
+  child <- phy$edge[, 2]
+  child_support <- rep(NA_real_, length(child))
+  internal <- child > n_tip
+  child_support[internal] <- support[child[internal] - n_tip]
+  low <- !is.na(child_support) & child_support < min_support
+  phy$edge.length <- ifelse(low, 0, 1)
+  res <- ape::di2multi(phy, tol = 0.5)
+  # Check that exactly the low-support nodes were collapsed
+  assertthat::assert_that(
+    ape::Nnode(res) == ape::Nnode(phy) - sum(low),
+    ape::Ntip(res) == n_tip
+  )
+  res$edge.length <- NULL
+  res
+}
+
 }
 
 #' Calculate base frequences *per sample* in an alignment
