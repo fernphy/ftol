@@ -161,3 +161,286 @@ summarise_cs_tree <- function(tree, taxa, analysis) {
     supp_ferns_minus_equisetales = support_of(sp_of(ferns))
   )
 }
+
+# Step 3: annotation-based loci ----
+
+#' Read a file of concatenated GenBank flat-file records
+#'
+#' @param path Path to a (possibly gzipped) GenBank flat file.
+#'
+#' @return Character vector, one element per record.
+#'
+read_genbank_flat <- function(path) {
+  txt <- paste(readLines(path), collapse = "\n")
+  recs <- strsplit(txt, "\n//\n?")[[1]]
+  recs <- recs[grepl("^\\s*LOCUS", recs)]
+  sub("^\\s+", "", recs)
+}
+
+#' Extract the sequence a GenBank location string refers to
+#'
+#' Handles complement(), join(), order(), ranges with partial markers (<, >)
+#' and single bases. Returns NA for locations that refer to other records.
+#'
+#' @param loc Location string, e.g. "complement(join(9..776,1650..2375))".
+#' @param seq Full record sequence (Biostrings::DNAString).
+#'
+#' @return Biostrings::DNAString or NA.
+#'
+gb_location_seq <- function(loc, seq) {
+  loc <- gsub("\\s", "", loc)
+  if (grepl(":", loc)) return(NA)
+  split_top <- function(x) {
+    # split on commas that are not inside parentheses
+    depth <- 0
+    parts <- character()
+    cur <- ""
+    for (ch in strsplit(x, "")[[1]]) {
+      if (ch == "(") depth <- depth + 1
+      if (ch == ")") depth <- depth - 1
+      if (ch == "," && depth == 0) {
+        parts <- c(parts, cur)
+        cur <- ""
+      } else {
+        cur <- paste0(cur, ch)
+      }
+    }
+    c(parts, cur)
+  }
+  inner <- function(x) sub("^[a-z]+\\((.*)\\)$", "\\1", x)
+  if (startsWith(loc, "complement(")) {
+    s <- gb_location_seq(inner(loc), seq)
+    if (!inherits(s, "DNAString")) return(NA)
+    return(Biostrings::reverseComplement(s))
+  }
+  if (startsWith(loc, "join(") || startsWith(loc, "order(")) {
+    parts <- lapply(split_top(inner(loc)), gb_location_seq, seq = seq)
+    if (any(!vapply(parts, inherits, logical(1), "DNAString"))) return(NA)
+    return(do.call(c, parts))
+  }
+  pos <- as.integer(strsplit(gsub("[<>]", "", loc), "\\.\\.|\\^")[[1]])
+  if (anyNA(pos) || max(pos) > length(seq)) return(NA)
+  if (length(pos) == 1) pos <- c(pos, pos)
+  Biostrings::subseq(seq, pos[1], pos[2])
+}
+
+#' Parse the CDS features of one GenBank record
+#'
+#' @param rec One GenBank flat-file record (character).
+#'
+#' @return Tibble with one row per CDS: accession, gene (as annotated),
+#'   product, location, pseudo, codon_start, transl_except, exception,
+#'   translation (annotated protein) and seq (DNA, character).
+#'
+parse_gb_cds <- function(rec) {
+  lines <- strsplit(rec, "\n")[[1]]
+  acc <- sub("^LOCUS +(\\S+).*", "\\1", lines[1])
+  f_start <- grep("^FEATURES", lines)
+  o_start <- grep("^ORIGIN", lines)
+  if (length(f_start) != 1 || length(o_start) != 1) {
+    stop("Record ", acc, " lacks a FEATURES or ORIGIN section")
+  }
+  seq <- toupper(gsub("[^A-Za-z]", "", paste(
+    lines[(o_start + 1):length(lines)], collapse = ""
+  )))
+  seq <- Biostrings::DNAString(gsub("[^ACGTRYKMSWBDHVN]", "N", seq))
+  feat <- lines[(f_start + 1):(o_start - 1)]
+  # Features start with a key in columns 6-20; qualifiers and continuations
+  # start in column 22
+  is_key <- grepl("^     \\S", feat)
+  feat_id <- cumsum(is_key)
+  blocks <- split(feat, feat_id)
+  keys <- vapply(blocks, function(b) sub("^ +(\\S+).*", "\\1", b[1]), "")
+  blocks <- blocks[keys == "CDS"]
+  purrr::map_dfr(blocks, function(b) {
+    body <- sub("^ {21}", "", b[-1])
+    in_quals <- cumsum(grepl("^/", body)) > 0
+    loc_lines <- c(sub("^ +\\S+ +", "", b[1]), body[!in_quals])
+    quals <- body[in_quals]
+    q_id <- cumsum(grepl("^/", quals))
+    q <- vapply(split(quals, q_id), function(x) {
+      # translations wrap without spaces; other qualifiers wrap with spaces
+      if (startsWith(x[1], "/translation")) paste(x, collapse = "")
+      else paste(x, collapse = " ")
+    }, "")
+    q_name <- sub("^/([^=]+).*", "\\1", q)
+    q_val <- ifelse(
+      grepl("=", q), gsub('^"|"$', "", sub("^/[^=]+=", "", q)), ""
+    )
+    get_q <- function(n) {
+      v <- q_val[q_name == n]
+      if (length(v) == 0) NA_character_ else paste(v, collapse = "; ")
+    }
+    loc <- paste(loc_lines, collapse = "")
+    s <- gb_location_seq(loc, seq)
+    tibble(
+      accession = acc,
+      gene = get_q("gene"),
+      product = get_q("product"),
+      location = loc,
+      pseudo = any(q_name %in% c("pseudo", "pseudogene")),
+      codon_start = as.integer(dplyr::coalesce(get_q("codon_start"), "1")),
+      transl_except = get_q("transl_except"),
+      exception = get_q("exception"),
+      translation = get_q("translation"),
+      seq = if (inherits(s, "DNAString")) as.character(s) else NA_character_
+    )
+  })
+}
+
+#' Map annotated plastid gene names to FTOL target gene names
+#'
+#' Case-insensitive, with common synonyms (e.g. pafI = ycf3, ycf9 = psbZ).
+#'
+#' @param gene Character vector of annotated gene names.
+#' @param targets Character vector of target gene names.
+#'
+#' @return Character vector of target names (NA if no match).
+#'
+map_cs_gene_names <- function(gene, targets) {
+  syn <- c(
+    pafi = "ycf3", pafii = "ycf4", ycf9 = "psbZ", lhba = "psbZ",
+    ycf10 = "cemA", ycf5 = "ccsA", ycf6 = "petN", ycf7 = "petL",
+    ycf8 = "psbT", pbf1 = "psbN", psb30 = "ycf12", frxc = "chlL",
+    clpp1 = "clpP"
+  )
+  g <- tolower(trimws(gene))
+  g <- dplyr::coalesce(unname(syn[g]), g)
+  targets[match(g, tolower(targets))]
+}
+
+#' Extract and check the annotated CDS of target genes
+#'
+#' Uses the standard plastid genetic code (11). Fern plastomes have RNA
+#' editing in both directions, so internal stops and non-ATG starts in the
+#' DNA are recorded, not treated as errors.
+#'
+#' @param records Character vector of GenBank records.
+#' @param target_genes Character vector of target gene names.
+#'
+#' @return Tibble, one row per accession x target gene (first copy if the
+#'   gene is annotated more than once), with the DNA sequence and QC
+#'   columns.
+#'
+extract_cs_cds <- function(records, target_genes) {
+  code <- Biostrings::getGeneticCode("11")
+  cds <- purrr::map_dfr(records, parse_gb_cds) %>%
+    mutate(target = map_cs_gene_names(gene, target_genes)) %>%
+    filter(!is.na(target))
+  cds %>%
+    group_by(accession, target) %>%
+    mutate(
+      n_copies = n(),
+      copies_identical = n_distinct(seq) == 1
+    ) %>%
+    # prefer a non-pseudo copy with a sequence
+    arrange(pseudo, is.na(seq), .by_group = TRUE) %>%
+    slice(1) %>%
+    ungroup() %>%
+    mutate(
+      cds = ifelse(
+        is.na(seq), NA_character_,
+        substring(seq, codon_start)
+      ),
+      len = nchar(cds),
+      frame_ok = len %% 3 == 0,
+      start_codon = substr(cds, 1, 3),
+      stop_codon = substring(cds, len - 2),
+      has_stop = stop_codon %in% c("TAA", "TAG", "TGA"),
+      protein = purrr::map_chr(cds, function(x) {
+        if (is.na(x) || nchar(x) < 3) return(NA_character_)
+        x <- substr(x, 1, nchar(x) - nchar(x) %% 3)
+        as.character(suppressWarnings(Biostrings::translate(
+          Biostrings::DNAString(x), genetic.code = code,
+          if.fuzzy.codon = "X"
+        )))
+      }),
+      internal_stops = stringr::str_count(
+        stringr::str_remove(protein, "\\*$"), stringr::fixed("*")
+      ),
+      # identity of our translation to the annotated protein (same length
+      # only; editing-aware annotations differ at edited sites)
+      prot_match = purrr::map2_dbl(
+        stringr::str_remove(protein, "\\*$"), translation,
+        function(a, b) {
+          if (is.na(a) || is.na(b) || nchar(a) != nchar(b)) return(NA_real_)
+          mean(strsplit(a, "")[[1]] == strsplit(b, "")[[1]])
+        }
+      )
+    ) %>%
+    group_by(target) %>%
+    mutate(len_rel = len / median(len, na.rm = TRUE)) %>%
+    ungroup() %>%
+    select(
+      accession, target, gene, product, location, pseudo, n_copies,
+      copies_identical, codon_start, len, len_rel, frame_ok, start_codon,
+      has_stop, internal_stops, prot_match, transl_except, exception, cds
+    )
+}
+
+#' Compare annotated CDS with the superCRUNCH loci of the same accessions
+#'
+#' @param cs_cds Output of extract_cs_cds().
+#' @param loci_selected Frozen superCRUNCH loci (species, accession, target,
+#'   slen).
+#' @param cs_taxa Output of select_cs_taxa().
+#'
+#' @return Tibble, one row per exemplar accession x target gene present in
+#'   either source, with both lengths and their ratio.
+#'
+compare_cs_extraction <- function(cs_cds, loci_selected, cs_taxa) {
+  sc <- loci_selected %>%
+    filter(accession %in% cs_taxa$accession) %>%
+    select(accession, target, supercrunch_len = slen)
+  an <- cs_cds %>%
+    filter(!pseudo) %>%
+    select(accession, target, cds_len = len)
+  full_join(an, sc, by = c("accession", "target")) %>%
+    left_join(select(cs_taxa, accession, species, order), by = "accession") %>%
+    mutate(
+      source = case_when(
+        is.na(cds_len) ~ "superCRUNCH only",
+        is.na(supercrunch_len) ~ "annotation only",
+        TRUE ~ "both"
+      ),
+      len_ratio = supercrunch_len / cds_len
+    )
+}
+
+#' Annotation status of GenBank records
+#'
+#' @param records Character vector of GenBank records.
+#'
+#' @return Tibble: accession, unverified (KEYWORDS has UNVERIFIED) and n_cds
+#'   (number of CDS features).
+#'
+gb_annotation_status <- function(records) {
+  tibble(
+    accession = sub("^LOCUS +(\\S+).*", "\\1", sub("\n.*", "", records)),
+    unverified = grepl("\nKEYWORDS[^\n]*UNVERIFIED", records),
+    n_cds = stringr::str_count(records, "\n {5}CDS {13}")
+  )
+}
+
+#' Fetch GenBank records from the local restez database and save them
+#'
+#' @param accessions Character vector of accessions.
+#' @param restez_path Path containing the restez database.
+#' @param out_file Path of the gzipped flat file to write.
+#'
+#' @return `out_file`.
+#'
+fetch_genbank_records <- function(accessions, restez_path, out_file) {
+  restez::restez_path_set(restez_path)
+  recs <- restez::gb_record_get(accessions)
+  ids <- sub("^LOCUS +(\\S+).*", "\\1", sub("\n.*", "", recs))
+  missing <- setdiff(accessions, ids)
+  assertthat::assert_that(
+    length(missing) == 0,
+    msg = paste("Not in the restez database:", paste(missing, collapse = " "))
+  )
+  con <- gzfile(out_file, "w")
+  on.exit(close(con))
+  writeLines(recs, con, sep = "\n")
+  out_file
+}

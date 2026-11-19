@@ -23,6 +23,8 @@ Sys.setenv(TAR_PROJECT = "cs_investigation")
 
 cs_raw <- "_targets/user/data_raw/cs"
 cs_dir <- "_targets/user/intermediates/cs"
+cs_results <- "_targets/user/results/cs"
+fs::dir_create(cs_results)
 
 # Threads per IQ-TREE run: kept low so a main run keeps most of the CPU
 cs_nt <- 8
@@ -62,9 +64,15 @@ tar_plan(
 
   # Step 2: baseline (current FTOL method on the exemplar set) ----
   # - with all outgroups, and without the far ones (bryophytes, algae)
+  # - and only with plastomes that have gene annotations (GenBank marks
+  #   most unannotated ones UNVERIFIED)
   baseline_sets = list(
     all_og = cs_taxa$species,
-    near_og = cs_taxa$species[!cs_taxa$far_outgroup]
+    near_og = cs_taxa$species[!cs_taxa$far_outgroup],
+    annotated = cs_taxa$species[
+      cs_taxa$accession %in%
+        cs_annotation_status$accession[cs_annotation_status$n_cds > 0]
+    ]
   ),
   tar_target(
     baseline_aln,
@@ -95,5 +103,42 @@ tar_plan(
       baseline_tree$tree, cs_taxa, paste0("baseline_", names(baseline_sets))
     ),
     pattern = map(baseline_tree, baseline_sets)
+  ),
+
+  # Step 3: annotation-based loci ----
+  # GenBank flat files of the exemplar accessions, from the local restez
+  # database (GenBank release 274; only read, and not rebuilt during a main
+  # run's tree phase), saved to a file for reference
+  tar_file(
+    genbank_records_file,
+    fetch_genbank_records(
+      cs_taxa$accession, "_targets/user/data_raw",
+      fs::path(cs_raw, "exemplar_genbank_records.gb.gz")
+    )
+  ),
+  genbank_records = read_genbank_flat(genbank_records_file),
+  tar_file_read(
+    target_genes,
+    "_targets/user/data_raw/target_coding_genes.txt",
+    readLines(!!.x)
+  ),
+  cs_annotation_status = gb_annotation_status(genbank_records),
+  # Annotated CDS of the target genes, with QC columns
+  cs_cds = extract_cs_cds(genbank_records, target_genes),
+  # Annotated CDS vs. the superCRUNCH loci the current method uses
+  cs_extraction_cmp = compare_cs_extraction(cs_cds, loci_selected, cs_taxa),
+  tar_file(
+    cs_cds_qc_file,
+    write_csv_tar(
+      select(cs_cds, -cds),
+      fs::path(cs_results, "step3_cds_qc.csv")
+    )
+  ),
+  tar_file(
+    cs_extraction_cmp_file,
+    write_csv_tar(
+      cs_extraction_cmp,
+      fs::path(cs_results, "step3_extraction_comparison.csv")
+    )
   )
 )

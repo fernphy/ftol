@@ -192,6 +192,60 @@ Steps 4–7 depend on what Steps 2 and 3 show.
 
   Step 2 baseline is running, with and without the far outgroups.
 
+- 2026-11-18: Step 2 result: **C-S is recovered on the exemplar set**, with
+  SH-aLRT/UFBoot 100/100 both with all outgroups (256 tips) and without the
+  far ones (252 tips). Each tree took about 25 min at 8 threads. So C-S
+  doesn't depend on dense sampling, SRA runs or bryophyte/algal outgroups.
+  It is in the GenBank plastome data under the current method. Equisetales
+  is not sister to the other ferns in either tree, unlike the full
+  1,790-tip tree.
+
+- 2026-11-19: Step 3, first pass:
+  - **141 of the 256 exemplar plastomes have no gene annotations.**
+    GenBank marks them all UNVERIFIED (144 UNVERIFIED in all). These are
+    mostly recent (MT/MW/OM/OR accessions) and mostly Polypodiales (111
+    of 161). Cyatheales has 20 of 24 annotated and Salviniales 8 of 10.
+    Gleicheniales (0 of 4) and Matoniales (0 of 3) have none.
+  - In the annotated CDS, leptosporangiate ferns often have internal stop
+    codons in the DNA (about 23–31% of genes in Cyatheales, Salviniales,
+    Polypodiales and Hymenophyllales). This is expected from U-to-C RNA
+    editing. Eusporangiate ferns and lycophytes have almost none.
+    Translations for amino-acid analyses must therefore treat those stops
+    as unknown (X), or use the annotated protein.
+  - Bug fixed: the frozen superCRUNCH locus lengths were all 0, which also
+    made the per-genus exemplar choice arbitrary. Re-frozen; the exemplar
+    set and the baseline trees are being rebuilt.
+  - Added a baseline on annotated (verified) plastomes only, to see
+    whether C-S depends on the UNVERIFIED records.
+  - Unannotated plastomes will be annotated with miniprot (reference
+    proteins from annotated relatives). miniprot 0.18 and MACSE 2.07 (for
+    Step 4) go in a conda env `/env/cs`, in image
+    `joelnitta/ftol:2026-11-19`.
+
   Note: GenBank has only 24 Cyatheales and 10 Salviniales plastomes. SRA
   adds more, but without annotations, so they can only be used in the
   current-method analyses (Steps 2 and 6).
+
+- 2026-11-19: Step 2 rerun and Step 3 first results (exemplar set rebuilt
+  with real locus lengths, still 256 taxa):
+  - **C-S holds in all three baselines**, at SH-aLRT/UFBoot 100/100: all
+    outgroups (256 tips), near outgroups (252) and **annotated plastomes
+    only (116)**. So C-S does not come from the UNVERIFIED records.
+  - 116 of 256 exemplar records have CDS annotations (2 of them
+    UNVERIFIED); 140 are UNVERIFIED with none. The annotated CDS parse
+    cleanly: 7,951 CDS from 108 accessions; 99.9% in frame; median length
+    equals the reference gene; translations match the GenBank protein
+    (median 100%).
+  - Annotated CDS vs. superCRUNCH, for the 7,934 locus × accession pairs
+    found by both: 80% agree in length within 10%. The rest are mostly
+    longer in superCRUNCH, for two reasons:
+    - the 8 intron-containing genes (rpl16, petD, petB, ycf3, rps16, atpF,
+      clpP, ndhA) are extracted with their introns, 1.8–4.4× the CDS
+      length;
+    - another 7 genes (rpoC1, ndhK, atpA, petL, petN, ndhC, psbT) run
+      10–35% into flanking sequence.
+
+    So the current matrix mixes intron and spacer sequence into "gene"
+    loci. The annotation/codon matrix (Step 4) removes that.
+  - Next: Step 4 on the 116 annotated plastomes first; miniprot annotation
+    of the other 140 afterwards, to restore taxon sampling.
