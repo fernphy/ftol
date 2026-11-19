@@ -9,7 +9,7 @@
 # Run with TAR_PROJECT=cs_investigation, at low priority while a main run is
 # going, e.g.
 #   docker run --rm -e HOST_UID=$(id -u) -e HOST_GID=$(id -g) \
-#     -v $PWD:/wd -w /wd joelnitta/ftol:2026-11-16 \
+#     -v $PWD:/wd -w /wd joelnitta/ftol:2026-11-19 \
 #     nice -n 19 Rscript -e 'targets::tar_make()'
 # with TAR_PROJECT set (-e TAR_PROJECT=cs_investigation).
 
