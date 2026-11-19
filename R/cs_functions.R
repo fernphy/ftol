@@ -325,7 +325,31 @@ map_cs_gene_names <- function(gene, targets) {
 extract_cs_cds <- function(records, target_genes) {
   code <- Biostrings::getGeneticCode("11")
   cds <- purrr::map_dfr(records, parse_gb_cds) %>%
-    mutate(target = map_cs_gene_names(gene, target_genes)) %>%
+    mutate(
+      target = map_cs_gene_names(gene, target_genes),
+      product_key = tolower(stringr::str_squish(product))
+    )
+  # Some records (e.g. the Azolla/Salvinia plastomes MF177089-MF177095) have
+  # CDS with a /product but no /gene. Name those from the product, using the
+  # gene most often given that product in the other records.
+  product_map <- cds %>%
+    filter(!is.na(target), !is.na(product_key)) %>%
+    count(product_key, target) %>%
+    group_by(product_key) %>%
+    slice_max(n, n = 1, with_ties = FALSE) %>%
+    ungroup() %>%
+    select(product_key, target_from_product = target)
+  cds <- cds %>%
+    left_join(product_map, by = "product_key") %>%
+    mutate(
+      gene_from = dplyr::case_when(
+        !is.na(target) ~ "gene",
+        is.na(gene) & !is.na(target_from_product) ~ "product"
+      ),
+      target = dplyr::coalesce(
+        target, dplyr::if_else(is.na(gene), target_from_product, NA_character_)
+      )
+    ) %>%
     filter(!is.na(target))
   cds %>%
     group_by(accession, target) %>%
@@ -372,7 +396,7 @@ extract_cs_cds <- function(records, target_genes) {
     mutate(len_rel = len / median(len, na.rm = TRUE)) %>%
     ungroup() %>%
     select(
-      accession, target, gene, product, location, pseudo, n_copies,
+      accession, target, gene, gene_from, product, location, pseudo, n_copies,
       copies_identical, codon_start, len, len_rel, frame_ok, start_codon,
       has_stop, internal_stops, prot_match, transl_except, exception, cds
     )

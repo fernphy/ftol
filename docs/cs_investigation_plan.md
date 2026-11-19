@@ -249,3 +249,19 @@ Steps 4–7 depend on what Steps 2 and 3 show.
     loci. The annotation/codon matrix (Step 4) removes that.
   - Next: Step 4 on the 116 annotated plastomes first; miniprot annotation
     of the other 140 afterwards, to restore taxon sampling.
+
+- 2026-11-19: 8 annotated records (MF177089–MF177095: four *Azolla* and
+  *Salvinia cucullata*; and three Schizaeales) name their CDS only by
+  /product, with no /gene, so Step 3 found no genes in them. Genes are now
+  also named from the product, using the gene most often given that product
+  in the other records. Salviniales in the annotation matrix goes from 3 to
+  8 species.
+
+  Step 4 set up: one CDS per species × gene (pseudogenes, out-of-frame CDS
+  and CDS < 0.5× or > 1.5× the gene's median length dropped); translated
+  with stops as X; aligned with MAFFT L-INS-i; codons threaded back
+  (checked exact); amino-acid columns with < 10% occupancy trimmed with
+  their codons (in rpoC1 that drops 186 of 895 columns but 0.4% of the
+  residues). Outputs: codon and amino-acid alignments, gene × codon
+  position and per-gene partition files. A tree on the codon matrix with
+  the baseline model and settings isolates the effect of the matrix.
