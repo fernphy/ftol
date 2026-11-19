@@ -140,5 +140,39 @@ tar_plan(
       cs_extraction_cmp,
       fs::path(cs_results, "step3_extraction_comparison.csv")
     )
+  ),
+
+  # Step 4: codon-aware alignment of the annotated CDS ----
+  # Only plastomes with annotations for now (the "annotated" baseline set);
+  # unannotated ones join once they are annotated with miniprot.
+  codon_cds = select_codon_cds(cs_cds, cs_taxa),
+  codon_matrix = build_codon_matrix(codon_cds, nt = cs_nt),
+  tar_file(
+    codon_matrix_files,
+    write_codon_matrix(codon_matrix, cs_results)
+  ),
+  tar_file(
+    codon_qc_file,
+    write_csv_tar(
+      select(codon_cds, -cds),
+      fs::path(cs_results, "step4_cds_used.csv")
+    )
+  ),
+  # Same model and settings as the baselines, on the codon matrix: compare
+  # with baseline_annotated to see the effect of the matrix alone
+  codon_tree_unpart = run_cs_iqtree(
+    alignment = codon_matrix$nt,
+    wd = fs::path(cs_dir, "codon", "unpartitioned"),
+    m = "MFP",
+    bb = 1000,
+    alrt = 1000,
+    nt = cs_nt,
+    seed = 20261118,
+    redo = TRUE,
+    echo = FALSE,
+    other_args = c("-mset", "GTR", "-mrate", "E,I,G,I+G", "-t", "PARS")
+  ),
+  codon_unpart_summary = summarise_cs_tree(
+    codon_tree_unpart$tree, cs_taxa, "codon_unpartitioned"
   )
 )

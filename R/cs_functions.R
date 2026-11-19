@@ -468,3 +468,187 @@ fetch_genbank_records <- function(accessions, restez_path, out_file) {
   writeLines(recs, con, sep = "\n")
   out_file
 }
+
+# Step 4: codon-aware alignment ----
+
+#' Choose the annotated CDS to align
+#'
+#' Keeps one CDS per species x gene. Drops pseudogenes, CDS that are not a
+#' whole number of codons, and CDS less than half or more than 1.5 times the
+#' median length of that gene (likely mis-annotations). RNA editing means
+#' internal stops are kept.
+#'
+#' @param cs_cds Output of extract_cs_cds().
+#' @param cs_taxa Output of select_cs_taxa().
+#'
+#' @return Tibble with columns species, accession, target, cds and
+#'   keep_reason ("ok" or why the CDS was dropped).
+#'
+select_codon_cds <- function(cs_cds, cs_taxa) {
+  cs_cds %>%
+    inner_join(select(cs_taxa, accession, species), by = "accession") %>%
+    mutate(
+      cds = toupper(cds),
+      keep_reason = dplyr::case_when(
+        pseudo ~ "pseudogene",
+        is.na(cds) ~ "no sequence",
+        !frame_ok ~ "not in frame",
+        len_rel < 0.5 ~ "too short",
+        len_rel > 1.5 ~ "too long",
+        TRUE ~ "ok"
+      )
+    ) %>%
+    select(species, accession, target, cds, len, len_rel, keep_reason)
+}
+
+#' Codon-aware alignment of one gene
+#'
+#' Translates each CDS (code 11; stops, including edited internal ones, as
+#' X), aligns the amino acids with MAFFT L-INS-i and threads the codons back
+#' onto the amino-acid alignment (pal2nal-style). Columns of the amino-acid
+#' alignment with sequence in fewer than `min_occupancy` of the sequences
+#' are dropped, with their codons, so the codon frame is kept.
+#'
+#' @param seqs Named character vector of in-frame CDS (names = species).
+#' @param nt Number of MAFFT threads.
+#' @param min_occupancy Minimum fraction of sequences with a residue for an
+#'   alignment column to be kept.
+#'
+#' @return List: aa (character matrix) and nt (character matrix, 3 columns
+#'   per amino-acid column), rows named by species.
+#'
+codon_align_gene <- function(seqs, nt = 1, min_occupancy = 0.1) {
+  code <- Biostrings::getGeneticCode("11")
+  # Drop the terminal stop codon
+  last <- substring(seqs, nchar(seqs) - 2)
+  has_stop <- last %in% c("TAA", "TAG", "TGA")
+  seqs[has_stop] <- substr(seqs[has_stop], 1, nchar(seqs[has_stop]) - 3)
+  aa <- as.character(suppressWarnings(Biostrings::translate(
+    Biostrings::DNAStringSet(seqs), genetic.code = code,
+    if.fuzzy.codon = "X"
+  )))
+  aa <- chartr("*", "X", aa)
+  in_f <- tempfile(fileext = ".fa")
+  out_f <- tempfile(fileext = ".fa")
+  on.exit(unlink(c(in_f, out_f)))
+  Biostrings::writeXStringSet(Biostrings::AAStringSet(aa), in_f)
+  status <- system2(
+    "mafft",
+    c("--localpair", "--maxiterate", "1000", "--amino", "--quiet",
+      "--thread", nt, in_f),
+    stdout = out_f
+  )
+  assertthat::assert_that(status == 0, msg = "MAFFT failed")
+  aln <- Biostrings::readAAStringSet(out_f)
+  aa_mat <- do.call(rbind, strsplit(as.character(aln), ""))
+  rownames(aa_mat) <- names(aln)
+  assertthat::assert_that(setequal(rownames(aa_mat), names(seqs)))
+
+  nt_mat <- matrix(
+    "-", nrow(aa_mat), 3 * ncol(aa_mat),
+    dimnames = list(rownames(aa_mat), NULL)
+  )
+  for (sp in rownames(aa_mat)) {
+    s <- seqs[[sp]]
+    starts <- seq(1, nchar(s), by = 3)
+    codons <- substring(s, starts, starts + 2)
+    pos <- which(aa_mat[sp, ] != "-")
+    assertthat::assert_that(
+      length(pos) == length(codons),
+      msg = paste("Codon count does not match the alignment for", sp)
+    )
+    cod_chars <- do.call(rbind, strsplit(codons, ""))
+    nt_mat[sp, as.vector(rbind(3 * pos - 2, 3 * pos - 1, 3 * pos))] <-
+      as.vector(t(cod_chars))
+  }
+
+  keep <- colMeans(aa_mat != "-") >= min_occupancy
+  list(aa = aa_mat[, keep, drop = FALSE], nt = nt_mat[, rep(keep, each = 3),
+    drop = FALSE])
+}
+
+#' Build the concatenated codon and amino-acid matrices
+#'
+#' @param codon_cds Output of select_codon_cds().
+#' @param nt Number of MAFFT threads.
+#' @param min_occupancy Passed to codon_align_gene().
+#'
+#' @return List: nt (DNAbin matrix), aa (character matrix), nt_parts and
+#'   aa_parts (tibbles of locus, start, end) and gene_stats (per gene:
+#'   number of sequences, aligned and kept amino-acid columns).
+#'
+build_codon_matrix <- function(codon_cds, nt = 1, min_occupancy = 0.1) {
+  ok <- filter(codon_cds, keep_reason == "ok")
+  genes <- sort(unique(ok$target))
+  species <- sort(unique(ok$species))
+  alns <- purrr::map(genes, function(g) {
+    d <- filter(ok, target == g)
+    codon_align_gene(
+      rlang::set_names(d$cds, d$species), nt = nt,
+      min_occupancy = min_occupancy
+    )
+  }) %>% rlang::set_names(genes)
+
+  # Pad each gene to all species (missing = gap)
+  pad <- function(m) {
+    out <- matrix("-", length(species), ncol(m),
+      dimnames = list(species, NULL))
+    out[rownames(m), ] <- m
+    out
+  }
+  aa <- do.call(cbind, purrr::map(alns, ~ pad(.x$aa)))
+  nt_chr <- do.call(cbind, purrr::map(alns, ~ pad(.x$nt)))
+  parts_of <- function(widths) {
+    tibble(locus = genes, end = cumsum(widths)) %>%
+      mutate(start = end - widths + 1) %>%
+      select(locus, start, end)
+  }
+  list(
+    nt = ape::as.DNAbin(tolower(nt_chr)),
+    aa = aa,
+    nt_parts = parts_of(purrr::map_int(alns, ~ ncol(.x$nt))),
+    aa_parts = parts_of(purrr::map_int(alns, ~ ncol(.x$aa))),
+    gene_stats = tibble(
+      locus = genes,
+      n_seqs = purrr::map_int(alns, ~ nrow(.x$aa)),
+      aa_cols = purrr::map_int(alns, ~ ncol(.x$aa))
+    )
+  )
+}
+
+#' Write the Step 4 alignments and partition files
+#'
+#' @param codon_matrix Output of build_codon_matrix().
+#' @param out_dir Directory to write to.
+#'
+#' @return Paths of the files written.
+#'
+write_codon_matrix <- function(codon_matrix, out_dir) {
+  fs::dir_create(out_dir)
+  nt_file <- fs::path(out_dir, "step4_codon_alignment.fasta")
+  aa_file <- fs::path(out_dir, "step4_aa_alignment.fasta")
+  nt_nex <- fs::path(out_dir, "step4_codon_partitions.nex")
+  aa_nex <- fs::path(out_dir, "step4_aa_partitions.nex")
+  ape::write.FASTA(codon_matrix$nt, nt_file)
+  aa <- codon_matrix$aa
+  writeLines(
+    paste0(">", rownames(aa), "\n", apply(aa, 1, paste, collapse = "")),
+    aa_file
+  )
+  # Gene x codon position
+  p <- codon_matrix$nt_parts
+  writeLines(c(
+    "#nexus", "begin sets;",
+    unlist(purrr::pmap(p, function(locus, start, end) {
+      sprintf("  charset %s_%d = %d-%d\\3;", locus, 1:3, start + 0:2, end)
+    })),
+    "end;"
+  ), nt_nex)
+  p <- codon_matrix$aa_parts
+  writeLines(c(
+    "#nexus", "begin sets;",
+    sprintf("  charset %s = %d-%d;", p$locus, p$start, p$end),
+    "end;"
+  ), aa_nex)
+  c(nt_file, aa_file, nt_nex, aa_nex)
+}
