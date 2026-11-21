@@ -387,3 +387,8 @@ Steps 4–7 depend on what Steps 2 and 3 show.
   yield a median of 76 of 77 genes; QC dropped 132 of 19,361 CDS (mostly
   frameshifts). Next: full plastome tree in the main pipeline
   (docs/plastome_cds_plan.md, Step 7.2).
+
+- 2026-11-21: Ported to the main pipeline (`docs/plastome_cds_plan.md`
+  Steps 1–5). On the main store, 1,750 species (604 from SRA) x 56,970
+  sites; full plastome tree started 13:04 JST. Results and the open
+  Equisetales question are tracked in the port plan.
