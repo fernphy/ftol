@@ -203,7 +203,8 @@ come from the new extraction.
 - Publish the two new frozen inputs (reference proteins, partition scheme)
   with the other raw data on FigShare (`R/publish_figshare.R` uploads only
   a fixed list now), and record their hashes as `snapshot_ftol_data.R`
-  does for `ref_aln`. `docs/raw_data_README.md` already describes them.
+  does for `ref_aln` (fernphy/ftol#48). `docs/raw_data_README.md` already
+  describes them.
 - ftol_data README: the plastome alignment is now the codon alignment of
   77 genes (no spacers), with the parts table described above.
 - Status entry in `docs/cs_investigation_plan.md` closing the
