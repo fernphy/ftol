@@ -841,3 +841,319 @@ iq_number <- function(iq, label) {
   x <- grep(label, iq, value = TRUE)[1]
   as.numeric(stringr::str_extract(sub(label, "", x), "^-?[0-9.]+"))
 }
+
+# Step 7: signal diagnostics ----
+
+#' Write constraint trees for the three arrangements of C, S and P
+#'
+#' Unrooted constraints over all tips: each of Cyatheales (C), Salviniales
+#' (S) and Polypodiales (P) monophyletic, the two named orders together,
+#' and the rest (O) unresolved, i.e. ((X,Y),Z,O).
+#'
+#' @param cs_taxa Tibble from select_cs_taxa() (species, order).
+#' @param tips Tip labels of the alignment.
+#' @param out_dir Directory to write to.
+#'
+#' @return Named paths: h1 = C-S, h2 = C-P (Salviniales sister to C+P),
+#'   h3 = S-P.
+#'
+write_cs_constraints <- function(cs_taxa, tips, out_dir) {
+  fs::dir_create(out_dir)
+  grp <- function(ord) {
+    sp <- intersect(cs_taxa$species[cs_taxa$order == ord], tips)
+    stopifnot(length(sp) > 0)
+    if (length(sp) == 1) sp else paste0("(", paste(sp, collapse = ","), ")")
+  }
+  C <- grp("Cyatheales"); S <- grp("Salviniales"); P <- grp("Polypodiales")
+  other <- setdiff(
+    tips,
+    cs_taxa$species[cs_taxa$order %in% c(
+      "Cyatheales", "Salviniales", "Polypodiales"
+    )]
+  )
+  O <- paste0("(", paste(other, collapse = ","), ")")
+  nwk <- c(
+    h1 = sprintf("((%s,%s),%s,%s);", C, S, P, O),
+    h2 = sprintf("((%s,%s),%s,%s);", C, P, S, O),
+    h3 = sprintf("((%s,%s),%s,%s);", S, P, C, O)
+  )
+  paths <- fs::path(out_dir, paste0(names(nwk), ".tre"))
+  purrr::walk2(nwk, paths, writeLines)
+  purrr::set_names(as.character(paths), names(nwk))
+}
+
+#' Run IQ-TREE and return the paths of its output files
+#'
+#' Like run_cs_iqtree_files(), without assuming which outputs there are.
+#'
+#' @inheritParams run_cs_iqtree_files
+#'
+#' @return Named character vector of output files (by extension after the
+#'   prefix, e.g. "iqtree", "treefile", "sitelh").
+#'
+run_cs_iqtree_raw <- function(wd, args, prefix, nt, inputs = NULL) {
+  res <- processx::run(
+    "iqtree2",
+    c(args, "-pre", prefix, "-nt", nt, "-redo", "-quiet"),
+    wd = wd, error_on_status = FALSE
+  )
+  log_file <- fs::path(wd, paste0(prefix, ".log"))
+  if (res$status != 0) {
+    log <- if (fs::file_exists(log_file)) readLines(log_file) else character()
+    stop(
+      "IQ-TREE failed in ", wd, ":\n",
+      paste(tail(c(res$stderr, log), 30), collapse = "\n")
+    )
+  }
+  files <- fs::dir_ls(wd, regexp = paste0("/", prefix, "\\.[^/]+$"))
+  purrr::set_names(
+    as.character(files), sub(paste0("^", prefix, "\\."), "", basename(files))
+  )
+}
+
+#' Read the AU test table from a .iqtree report
+#'
+#' @param iqtree_file Path to the .iqtree file of a -z ... -au run.
+#' @param hyps Names of the trees, in the order of the -z file.
+#'
+#' @return Tibble: hyp, logl, delta_l, p_kh, p_sh, c_elw, p_au.
+#'
+read_au_table <- function(iqtree_file, hyps) {
+  iq <- readLines(iqtree_file)
+  start <- grep("^Tree +logL +deltaL", iq)
+  stopifnot(length(start) == 1)
+  rows <- iq[(start + 2):(start + 1 + length(hyps))]
+  # Strip the +/- significance marks, then split on whitespace
+  f <- strsplit(trimws(gsub("[+-]\\s", " ", paste0(rows, " "))), "\\s+")
+  tibble(
+    hyp = hyps,
+    logl = as.numeric(purrr::map_chr(f, 2)),
+    delta_l = as.numeric(purrr::map_chr(f, 3)),
+    p_kh = as.numeric(purrr::map_chr(f, 5)),
+    p_sh = as.numeric(purrr::map_chr(f, 6)),
+    c_elw = as.numeric(purrr::map_chr(f, 7)),
+    p_au = as.numeric(purrr::map_chr(f, 8))
+  )
+}
+
+#' Gene and codon position of each column of the Step 5 alignments
+#'
+#' Same recoding as write_step5_inputs() (keep the two in step).
+#'
+#' @param codon_matrix Output of build_codon_matrix().
+#'
+#' @return Tibble: file, file_col, locus, pos (NA for amino acids).
+#'
+step5_site_map <- function(codon_matrix) {
+  cols <- codon_columns(codon_matrix$nt_parts)
+  nt <- codon_matrix$nt
+  class(nt) <- "DNAbin"
+  nt <- as.character(nt)
+  nt[] <- toupper(nt)
+  third <- nt[, cols$pos == 3]
+  ry <- matrix("-", nrow(third), ncol(third))
+  ry[third %in% c("A", "G", "R")] <- "0"
+  ry[third %in% c("C", "T", "Y")] <- "1"
+  informative <- apply(ry, 2, function(x) length(unique(x[x != "-"])) > 1)
+  aa_cols <- purrr::pmap_dfr(codon_matrix$aa_parts, function(locus, start, end) {
+    tibble(locus = locus, pos = NA_real_, n = end - start + 1)
+  }) %>% tidyr::uncount(n)
+  bind_rows(
+    mutate(cols, file = "nt.fasta"),
+    mutate(cols[cols$pos != 3, ], file = "nt12.fasta"),
+    mutate(cols[cols$pos == 3, ][informative, ], file = "ry3.fasta"),
+    mutate(aa_cols, file = "aa.fasta")
+  ) %>%
+    group_by(file) %>%
+    mutate(file_col = row_number()) %>%
+    ungroup() %>%
+    select(file, file_col, locus, pos)
+}
+
+#' Expand an IQ-TREE charset definition into (file, column) pairs
+#'
+#' @param def Text after "=" in a charset line, e.g.
+#'   "nt.fasta: , 1-943\\3  5158-5899\\3".
+#' @param file_ncol Named vector of the number of columns per file (for
+#'   "*").
+#'
+#' @return Tibble: file, file_col.
+#'
+expand_charset <- function(def, file_ncol) {
+  file <- trimws(sub(":.*", "", def))
+  toks <- strsplit(trimws(sub("^[^:]*:\\s*,?", "", def)), "\\s+")[[1]]
+  toks <- toks[toks != ""]
+  cols <- unlist(lapply(toks, function(t) {
+    if (t == "*") return(seq_len(file_ncol[[file]]))
+    step <- if (grepl("\\\\", t)) as.integer(sub(".*\\\\", "", t)) else 1L
+    r <- as.integer(strsplit(sub("\\\\.*", "", t), "-")[[1]])
+    if (length(r) == 1) r else seq(r[1], r[2], by = step)
+  }))
+  tibble(file = file, file_col = cols)
+}
+
+#' Per-site log-likelihood differences between the hypotheses
+#'
+#' Maps the .sitelh of an AU run to genes and codon positions. In a
+#' partitioned run IQ-TREE writes the sites partition by partition, so the
+#' sites are mapped through the charsets of the partition file; the sums
+#' per partition are checked against the .partlh.
+#'
+#' @param au Output of run_cs_iqtree_raw() for the AU run.
+#' @param part_file Partition file of the run (NULL if unpartitioned).
+#' @param aln_file Alignment file name of an unpartitioned run.
+#' @param site_map Output of step5_site_map().
+#' @param hyps Names of the trees in the .sitelh.
+#'
+#' @return Tibble: locus, pos, n_sites, and the summed log-likelihood of
+#'   each hypothesis.
+#'
+site_lnl_by_gene <- function(au, part_file, aln_file, site_map, hyps) {
+  sl <- readLines(au[["sitelh"]])
+  vals <- lapply(strsplit(trimws(sl[-1]), "\\s+"), function(x) {
+    as.numeric(x[-1])
+  })
+  lnl <- do.call(cbind, vals)
+  colnames(lnl) <- hyps
+  file_ncol <- table(site_map$file)
+  if (is.null(part_file)) {
+    sites <- tibble(file = aln_file, file_col = seq_len(nrow(lnl)),
+                    part = 1L)
+  } else {
+    pl <- readLines(part_file)
+    cs <- grep("^\\s*charset ", pl, value = TRUE)
+    defs <- sub("^[^=]*=\\s*", "", sub(";\\s*$", "", cs))
+    sites <- purrr::imap_dfr(defs, function(d, i) {
+      mutate(expand_charset(d, file_ncol), part = i)
+    })
+    # Check: sum per partition against the partition log-likelihoods
+    plh <- readLines(au[["partlh"]])
+    p1 <- as.numeric(strsplit(trimws(plh[2]), "\\s+")[[1]][-1])
+    s1 <- tapply(lnl[, 1], sites$part, sum)
+    stopifnot(nrow(sites) == nrow(lnl), length(p1) == length(s1))
+    # (.partlh has only 6 significant digits; a wrong site order would be
+    # off by hundreds)
+    if (max(abs(p1 - s1)) > 0.5) {
+      stop("Site log-likelihoods do not add up to the partition ones")
+    }
+  }
+  stopifnot(nrow(sites) == nrow(lnl))
+  bind_cols(sites, as_tibble(lnl)) %>%
+    left_join(site_map, by = c("file", "file_col")) %>%
+    assertr::assert(assertr::not_na, locus) %>%
+    group_by(locus, pos) %>%
+    summarise(
+      n_sites = n(), across(all_of(hyps), sum), .groups = "drop"
+    )
+}
+
+#' Gene and site concordance factors on one tree
+#'
+#' IQ-TREE 2.2.2 can't combine --gcf with --scfl, so these are two runs.
+#'
+#' @param wd Run directory.
+#' @param tree Tree file (relative to wd).
+#' @param loci Gene tree file (relative to wd).
+#' @param model Model arguments (alignment and partition model).
+#' @param prefix Output prefix; the runs use <prefix>_gcf and <prefix>_scf.
+#' @param nt Number of threads.
+#' @param inputs For targets to track dependencies only.
+#'
+#' @return List: gcf and scf (outputs of run_cs_iqtree_raw()).
+#'
+run_cs_concordance <- function(wd, tree, loci, model, prefix, nt,
+                               inputs = NULL) {
+  list(
+    gcf = run_cs_iqtree_raw(
+      wd, c("-t", tree, "--gcf", loci), paste0(prefix, "_gcf"), nt
+    ),
+    scf = run_cs_iqtree_raw(
+      wd, c("-te", tree, model, "--scfl", "100", "-seed", "20261118"),
+      paste0(prefix, "_scf"), nt
+    )
+  )
+}
+
+#' Concordance factors for the C, S and P branches
+#'
+#' @param cf Output of run_cs_concordance().
+#' @param cs_taxa Tibble from select_cs_taxa().
+#'
+#' @return Tibble with the gCF and sCF (and discordance factors) of the
+#'   branch subtending each of C+S, C+P and S+P present in the tree.
+#'
+cs_concordance <- function(cf, cs_taxa) {
+  read_stat <- function(f) {
+    read.delim(f, comment.char = "#") %>% as_tibble()
+  }
+  g <- read_stat(cf$gcf[["cf.stat"]]) %>%
+    select(ID, starts_with("gCF"), starts_with("gDF"), starts_with("gN"))
+  sc <- read_stat(cf$scf[["cf.stat"]]) %>%
+    select(ID, starts_with("sCF"), starts_with("sDF"), starts_with("sN"))
+  # Same input tree, so the branch IDs match; check on the topologies
+  tg <- ape::read.tree(cf$gcf[["cf.branch"]])
+  ts <- ape::read.tree(cf$scf[["cf.branch"]])
+  stopifnot(ape::all.equal.phylo(tg, ts, use.edge.length = FALSE))
+  stat <- left_join(g, sc, by = "ID")
+  pairs <- list(
+    c_s = c("Cyatheales", "Salviniales"),
+    c_p = c("Cyatheales", "Polypodiales"),
+    s_p = c("Salviniales", "Polypodiales")
+  )
+  # Branch IDs are edge labels, so keep them on their edges when rooting
+  tr <- ape::root(
+    tg, intersect("Zygnema_circumcarinatum", tg$tip.label),
+    resolve.root = TRUE, edgelabel = TRUE
+  )
+  purrr::imap_dfr(pairs, function(ords, nm) {
+    sp <- intersect(cs_taxa$species[cs_taxa$order %in% ords], tr$tip.label)
+    if (!ape::is.monophyletic(tr, sp)) return(NULL)
+    node <- ape::getMRCA(tr, sp)
+    id <- tr$node.label[node - ape::Ntip(tr)]
+    filter(stat, ID == as.integer(id)) %>% mutate(clade = nm, .before = 1)
+  })
+}
+
+#' Run the AU test of the hypothesis trees of one data type
+#'
+#' @param wd Run directory (a Step 5 directory).
+#' @param model Model arguments of the data type.
+#' @param ml Best (unconstrained) tree file, used with -te.
+#' @param hyps Hypothesis names; trees are read from
+#'   step7_<hyp>.treefile in wd.
+#' @param partitioned Whether the model is partitioned (adds -wpl).
+#' @param nt Number of threads.
+#' @param inputs For targets to track dependencies only.
+#'
+#' @return List: files (output paths) and au (read_au_table()).
+#'
+run_cs_au <- function(wd, model, ml, hyps, partitioned, nt, inputs = NULL) {
+  trees <- unlist(lapply(
+    fs::path(wd, paste0("step7_", hyps, ".treefile")), readLines
+  ))
+  writeLines(trees, fs::path(wd, "step7_hyps.tre"))
+  files <- run_cs_iqtree_raw(
+    wd,
+    c(model, "-te", ml, "-z", "step7_hyps.tre", "-zb", "10000", "-au",
+      "-wsl", if (partitioned) "-wpl", "-seed", "20261118"),
+    prefix = "step7_au", nt = nt
+  )
+  list(files = files, au = read_au_table(files[["iqtree"]], hyps))
+}
+
+#' Clean an IQ-TREE best_model.nex so that IQ-TREE can read it back
+#'
+#' IQ-TREE 2.2.2 writes multi-range charsets as "file: , 1-9\\3  2-9\\3",
+#' which it then fails to parse ("Expecting integer").
+#'
+#' @param in_file The .best_model.nex file.
+#' @param out_file File to write.
+#'
+#' @return out_file
+#'
+clean_best_model <- function(in_file, out_file) {
+  x <- readLines(in_file)
+  x <- sub("(charset [^=]+= [^:]+:)\\s*,\\s*", "\\1 ", x)
+  writeLines(x, out_file)
+  out_file
+}

@@ -304,3 +304,74 @@ Steps 4–7 depend on what Steps 2 and 3 show.
     position is weak and model-dependent once the matrix is cleaned. Next:
     Step 7 topology tests (AU of C-S vs S+(C+P) under each data type) and
     per-gene / per-position site-likelihood differences, then Step 6.
+
+- 2026-11-20: Step 7 results (codon matrix, 116 tips). h1 = C-S,
+  h2 = S+(C+P), h3 = S-P; ML trees constrained to each, models fixed to
+  the Step 5 best fit. Files: `_targets/user/results/cs/step7_*.csv`.
+
+  AU tests (p-AU; ΔlnL from the best tree in parentheses):
+
+  | Data | h1 C-S | h2 S+(C+P) | h3 |
+  |---|---|---|---|
+  | a: all positions | **0.59** (0) | 0.42 (4.0) | <0.001 |
+  | b: positions 1+2 | 0.38 (4.6) | **0.62** (0) | <0.001 |
+  | c: 1+2 + RY3 | 0.39 (4.6) | **0.61** (0) | <0.001 |
+  | d: AA C60, d's profiles (C-S guide) | **0.98** (0) | 0.02 (58.7) | <0.001 |
+  | d2: AA C60, d2's profiles (S+(C+P) guide; trees from d) | **0.68** (0) | 0.32 (12.6) | <0.001 |
+  | e: AA by gene | 0.41 (5.9) | **0.59** (0) | <0.001 |
+
+  - S-P is rejected everywhere. C-S vs S+(C+P) is not resolved: ΔlnL
+    4–6 over ~57,000 sites, neither rejected, except C60 with profiles
+    from a C-S guide tree (d; not significant with d2's profiles).
+  - Genes split evenly (34–38 favour C-S, 39–43 S+(C+P), per data type).
+    No few genes dominate (top 5 = 26% of the summed |ΔlnL|, data a). The
+    genes most for C-S are the same in every data type (rpoC2, cemA,
+    rpoA, ccsA, ndhF, ycf4) and C60 roughly doubles their signal; the
+    ones most against are photosynthesis/ATP synthase genes (rpoB, psaA,
+    atpA, atpB, psbC).
+  - By codon position (data a): positions 1 and 3 each favour C-S by ~5
+    lnL units, position 2 favours S+(C+P) by ~6.
+  - The FTOL Sanger coding loci (atpA, atpB, rbcL, rps4) favour
+    S+(C+P) under every data type (ΔlnL −0.3 to −7.8); matK is mixed.
+  - Concordance on the gene x position tree (a) / AA (e), 77 gene trees:
+    gCF C-S 29.9 / 20.8, C+P 27.3 / 31.2, S-P 11.7 / 3.9 (the rest
+    paraphyletic); sCF C-S 36.3 / 35.8, C+P 34.3 / 40.0, S-P 29.3 /
+    24.5.
+  - So once introns and flanking sequence are removed, the plastid coding
+    genes do not resolve C-S vs S+(C+P): a very short internode with
+    gene-level signal split both ways. The 100/100 for C-S in the current
+    method comes from the noncoding parts of the superCRUNCH loci plus an
+    unpartitioned model.
+
+- 2026-11-20: Literature check (Zotero collection "FTOL C-S: Salviniales
+  placement literature"; PDFs in `_targets/user/data_raw/cs/literature/`).
+  Support for Cyatheales + Polypodiales (C+P), read from the text or main
+  figures (supplement-only results not checked):
+
+  | Study | Data | Salviniales spp. | C+P support |
+  |---|---|---|---|
+  | Pryer et al. 2001 | rbcL, atpB, rps4, 18S | few | BS 90 |
+  | Pryer et al. 2004 | rbcL, atpB, rps4, 18S | 4 | PP 0.69 / MLBS 59 / MPBS 61 |
+  | Schuettpelz & Pryer 2007 | rbcL, atpB, atpA (400 spp.) | 5 | MLBS 99 |
+  | Rai & Graham 2010 | 17 plastid genes + noncoding, GTR+I+G | 2 | MLBS 89 |
+  | Lu et al. 2015 | plastomes, 48 / 64 genes | few | BS 100 / 82 |
+  | Kuo et al. 2018 | 71 plastid CDS | 1 | 100 (1st+2nd, AA, codon); 3rd positions alone <50 (read from Fig. 3) |
+  | Du et al. 2022 | 86 plastid CDS, codon-aligned; GHOST, partitioned, 1+2, BI | several | 100 in all |
+  | Rothfels et al. 2015 | 25 nuclear genes | 2 | 65 (concat.) / 57 (ASTRAL) |
+  | Qi et al. 2018 | 146 nuclear genes, ML | 3 | 100 |
+  | Shen et al. 2018 | 2391 / 1334 nuclear genes, ASTRAL + concat. | 3 | 100 / 100 |
+  | Pelosi et al. 2022 | 2884 nuclear loci, ASTRAL | several | S+(C+P) recovered (support in suppl.) |
+  | Nitta et al. 2022 (FTOL v1) | superCRUNCH plastome loci + Sanger | — | **C-S, UFBoot 100** |
+
+  - Early multilocus plastid and the first nuclear study gave weak C+P
+    (57–69); support rose to 99–100 with larger data sets (plastid CDS and
+    nuclear). Korall et al. 2006 and Lu et al. 2015 also note the early
+    weak support.
+  - No study read here recovers C-S except FTOL itself (since v1).
+  - Du et al. 2022 is close to Steps 4–5 (codon-aligned CDS, partitioned,
+    1+2 only, site-heterogeneous GHOST) with broad family sampling, and
+    gets C+P at 100. Kuo et al. 2018 find 3rd positions alone do not
+    support C+P, as in Step 5.
+  - Correction to earlier notes: in Step 5 b, c and e, C+P had UFBoot
+    100, i.e. as high as in the literature; only AU/concordance show that
+    the margin over C-S is thin.
