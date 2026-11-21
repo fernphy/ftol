@@ -1157,3 +1157,26 @@ clean_best_model <- function(in_file, out_file) {
   writeLines(x, out_file)
   out_file
 }
+
+# Step 8: main-pipeline CDS method on the exemplar set ----
+
+#' Genome sequences of GenBank flat-file records, as plastome_fasta
+#'
+#' @param records Character vector of GenBank flat-file records.
+#'
+#' @return Tibble: accession, seq (list of DNAbin).
+#'
+gb_records_to_fasta_tbl <- function(records) {
+  purrr::map_dfr(records, function(r) {
+    l <- strsplit(r, "\n")[[1]]
+    acc <- sub("^LOCUS\\s+(\\S+).*", "\\1", l[1])
+    o <- grep("^ORIGIN", l)
+    s <- tolower(gsub("[^A-Za-z]", "", paste(l[(o + 1):length(l)],
+      collapse = ""
+    )))
+    tibble(
+      accession = acc,
+      seq = list(ape::as.DNAbin(strsplit(s, "")[[1]]))
+    )
+  })
+}

@@ -2,9 +2,14 @@
 # to Salviniales ("C-S")? Plan and decision points:
 # docs/cs_investigation_plan.md.
 #
-# Separate from the main pipeline. It reads only frozen copies of main-store
-# results in data_raw/cs/ (the main store is rebuilt during a main run), and
-# writes nothing the main pipeline uses.
+# Separate from the main pipeline: it never reads the main store (rebuilt
+# during a main run), only frozen copies of main-store results in
+# data_raw/cs/, plus a few shared inputs in data_raw/ (the restez GenBank
+# database, target_coding_genes.txt, and the main pipeline's frozen
+# reference proteins and partition scheme, used in Step 8). The main
+# pipeline reads nothing from this project directly: the reference proteins
+# written here (results/cs/plastid_ref_proteins.faa) and the Step 5 c
+# partition scheme were copied by hand into data_raw/ to freeze them.
 #
 # Run with TAR_PROJECT=cs_investigation, at low priority while a main run is
 # going, e.g.
@@ -417,11 +422,48 @@ tar_plan(
       )
     )
   ),
+  # Step 8: the main pipeline's new plastome method on the exemplar set ----
+  # (all 256 exemplars: miniprot CDS with the frozen reference proteins,
+  # codon alignment, frozen partition scheme with RY-coded 3rd positions)
+  step8_fasta = gb_records_to_fasta_tbl(genbank_records),
+  tar_file(
+    step8_ref_proteins,
+    "_targets/user/data_raw/ref_proteins/plastid_ref_proteins.faa"
+  ),
+  step8_cds_hits = extract_cds_miniprot(
+    step8_fasta, step8_ref_proteins, target_genes,
+    threads = cs_nt
+  ),
+  step8_cds_qc = qc_plastome_cds(step8_cds_hits),
+  step8_cds = step8_cds_qc$genes %>%
+    inner_join(select(cs_taxa, accession, species), by = "accession"),
+  step8_aln = step8_cds %>%
+    group_split(target) %>%
+    purrr::map_dfr(align_codons_tbl, nt = cs_nt),
+  step8_matrix = concat_codon_alignments(step8_aln),
+  tar_file_read(
+    step8_scheme,
+    "_targets/user/data_raw/plastome_partition_scheme.csv",
+    read_csv(!!.x, show_col_types = FALSE)
+  ),
+  tar_file(
+    step8_inputs,
+    write_plastome_tree_inputs(
+      step8_matrix, step8_scheme, fs::path(cs_dir, "step8")
+    )
+  ),
+  step8_tree = run_iqtree_files(
+    wd = fs::path(cs_dir, "step8"),
+    args = c("-p", "partitions.nex", "-B", "1000", "-alrt", "1000",
+             "-seed", "20261118"),
+    prefix = "plastome", nt = cs_nt_big, inputs = step8_inputs
+  ),
+  step8_summary = summarise_cs_tree(step8_tree, cs_taxa, "step8_all_og"),
   tar_file(
     step5_summary_file,
     write_csv_tar(
       bind_rows(
-        baseline_summary, codon_unpart_summary, step5_summary
+        baseline_summary, codon_unpart_summary, step5_summary, step8_summary
       ),
       fs::path(cs_results, "step5_summary.csv")
     )

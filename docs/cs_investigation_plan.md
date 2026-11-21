@@ -375,3 +375,15 @@ Steps 4–7 depend on what Steps 2 and 3 show.
   - Correction to earlier notes: in Step 5 b, c and e, C+P had UFBoot
     100, i.e. as high as in the literature; only AU/concordance show that
     the margin over C-S is thin.
+
+- 2026-11-21: Step 8, the ported main-pipeline method on all 256
+  exemplars (miniprot CDS with the frozen reference proteins, MAFFT
+  `--auto` codon alignment, frozen partition scheme with RY-coded 3rd
+  positions; `_targets_cs.R` step8_*). C-S is gone: Cyatheales sister to
+  Polypodiales (UFBoot 100), core leptosporangiates 100. Equisetales is
+  sister to Psilotales + Ophioglossales (UFBoot 96; also found in plastid
+  studies, Lu et al. 2015, Gitzendanner et al. 2018); Hymenophyllales and
+  Gleicheniales order weakly supported (54–56). Unannotated plastomes
+  yield a median of 76 of 77 genes; QC dropped 132 of 19,361 CDS (mostly
+  frameshifts). Next: full plastome tree in the main pipeline
+  (docs/plastome_cds_plan.md, Step 7.2).
