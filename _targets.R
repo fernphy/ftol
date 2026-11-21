@@ -466,8 +466,22 @@ tar_plan(
     plastome_genes_extracted, plastome_metadata_renamed,
     sanger_seqs_combined_filtered, ppgi_taxonomy
   ),
+  # ... and those that conflict with GenBank data of the same species, or
+  # look cross-contaminated by another genus in the same BioProject
+  sra_plastome_conflicts = check_sra_conflicts(
+    plastome_genes_extracted, plastome_metadata_renamed,
+    sanger_seqs_combined_filtered, sra_plastid_metadata, ppgi_taxonomy
+  ),
+  tar_file(
+    sra_plastome_conflicts_file,
+    write_csv_tar(
+      filter(sra_plastome_conflicts, flagged),
+      path(results_dir, "sra_runs_flagged.csv")
+    )
+  ),
   plastome_genes_raw = filter_sra_plastome_genes(
     plastome_genes_extracted, sra_plastome_misid,
+    sra_conflicts = sra_plastome_conflicts,
     min_loci = 20
   ),
   # Combine plastome metadata and sequences, filter to best accession per taxon

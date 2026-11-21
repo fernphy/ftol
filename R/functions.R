@@ -9756,6 +9756,11 @@ make_taxa_exclude_tbl <- function() {
       "Abrodictyum",
       # "Adiantopsis",
       "Amauropelta",
+      # Amblovenatum_tildeniae (SRA plastome SRR18145574, no GenBank data to
+      # check it against) places among Christella/Abacopteris; Thelypteridaceae
+      # segregate genera (from nuclear capture data) are often non-monophyletic
+      # in FTOL, so leave it to the ML tree
+      "Amblovenatum",
       # fast-tree artifact: Danaea_cuspidopsis (3 loci, 1 v. short) falls in
       # Angiopteris in the fast tree but sits correctly in Danaea in the full ML
       # tree; low rates of molecular evolution in Marattiaceae
@@ -9820,7 +9825,15 @@ make_taxa_exclude_tbl <- function() {
       # "Ormopteris",
       # "Phanerophlebia",
       # "Pneumatopteris",
+      # Polypodium_diplotrichum / P._conterminans (SRA plastomes SRR19363719,
+      # SRR19363720; P. conterminans agrees with its GenBank rbcL) nest in
+      # Pecluma: a known Pecluma/Polypodium taxonomic issue, not a mis-ID
+      "Pecluma",
       "Pellaeopsis",
+      # P. humbertii / P. auctipinna (SRA plastomes SRR18496917, SRR18496921
+      # from PRJNA646399; no GenBank data) fall outside the genus; see
+      # Amblovenatum
+      "Pneumatopteris",
       # see Arachniodes
       "Polybotryoideae",
       # "Polybotrya",
@@ -11910,6 +11923,290 @@ flag_sra_misidentified <- function(plastome_genes, plastome_metadata_renamed,
     mutate(flagged = n_loci_flagged >= n_loci_checked / 2)
 }
 
+#' BLAST query sequences against a reference set (helper)
+#'
+#' @param query,ref DNAbin lists with unique names
+#' @param wd Working directory
+#' @param max_targets -max_target_seqs
+#' @return Tibble: qseqid, sseqid, pident (fraction), length, bitscore
+#'   (best HSP per query-subject pair)
+blast_dnabin <- function(query, ref, wd, max_targets = 10) {
+  ref_fa <- tempfile("ref_", wd, ".fa")
+  query_fa <- tempfile("query_", wd, ".fa")
+  db <- tempfile("db_", wd)
+  ape::write.FASTA(ape::del.gaps(ref), ref_fa)
+  ape::write.FASTA(ape::del.gaps(query), query_fa)
+  processx::run(
+    "makeblastdb", c("-in", ref_fa, "-dbtype", "nucl", "-out", db)
+  )
+  out <- processx::run(
+    "blastn",
+    c("-query", query_fa, "-db", db,
+      "-outfmt", "6 qseqid sseqid pident length bitscore",
+      "-max_target_seqs", max_targets, "-max_hsps", "1",
+      "-evalue", "1e-20")
+  )$stdout
+  empty <- tibble::tibble(
+    qseqid = character(), sseqid = character(), pident = double(),
+    length = integer(), bitscore = double()
+  )
+  if (!nzchar(out)) return(empty)
+  readr::read_tsv(
+    I(out), col_names = names(empty), col_types = "ccdid"
+  ) %>%
+    mutate(pident = pident / 100)
+}
+
+#' Check SRA runs against GenBank data of the same species, and for
+#' cross-contamination
+#'
+#' Two checks, both on PPG-resolved names (genus = the genus of the PPG
+#' accepted name):
+#'
+#' 1. **Conflict with GenBank.** Each SRA run's loci in `loci` are BLASTed
+#'    against the GenBank Sanger sequences of the same species. A run
+#'    conflicts when the median identity over loci (best hit per locus,
+#'    overlap >= `min_overlap`) is below `min_identity`. A conflict alone
+#'    can't say which side is wrong, so the evidence is recorded: whether
+#'    the SRA sequence's and the GenBank sequences' top 3 hits among other
+#'    species are in their own genus (genus test), and how many publications
+#'    the GenBank sequences come from.
+#' 2. **Contamination.** Each SRA run's loci are BLASTed against all other
+#'    plastome samples. A run is contaminated when, for at least
+#'    `contam_min_loci` loci and at least `contam_min_frac` of the loci with
+#'    a hit, the top hit is the same sample of another genus from the same
+#'    BioProject at identity >= `contam_identity` (e.g. off-target reads
+#'    from another sample in a capture pool). Another genus, because
+#'    species of one genus can share nearly identical plastomes.
+#'
+#' Runs that conflict or are contaminated are flagged. A conflict where the
+#' genus test points to the GenBank sequences is still flagged (the
+#' species keeps its GenBank data, as before SRA data were used), with
+#' verdict "GenBank possibly wrong" for review.
+#'
+#' @param plastome_genes Output of collapse_sra_contigs()
+#' @param plastome_metadata_renamed Plastome metadata with resolved species
+#' @param sanger_seqs Sanger sequences (sanger_seqs_combined_filtered)
+#' @param sra_plastid_metadata SRA run metadata (for BioProject)
+#' @param ppgi_taxonomy Genus-level and higher taxonomy
+#' @param loci Loci to compare with GenBank Sanger data
+#' @param min_identity,min_overlap,contam_identity,contam_min_loci,
+#'   contam_min_frac Thresholds, see above
+#' @return Tibble, one row per SRA run, with the evidence, `verdict` and
+#'   `flagged`
+check_sra_conflicts <- function(plastome_genes, plastome_metadata_renamed,
+                                sanger_seqs, sra_plastid_metadata,
+                                ppgi_taxonomy,
+                                loci = c("rbcL", "matK", "atpA", "atpB",
+                                         "rps4"),
+                                min_identity = 0.98, min_overlap = 200,
+                                contam_identity = 0.995,
+                                contam_min_loci = 5,
+                                contam_min_frac = 0.5) {
+  wd <- tempfile("sra_conflicts_")
+  fs::dir_create(wd)
+  on.exit(fs::dir_delete(wd), add = TRUE)
+
+  ppg_genera <- unique(ppgi_taxonomy$genus)
+  genus_of <- function(species) {
+    g <- stringr::str_remove(species, "_.*")
+    if_else(g %in% ppg_genera, g, NA_character_)
+  }
+  samples <- plastome_genes %>%
+    distinct(accession) %>%
+    inner_join(
+      select(plastome_metadata_renamed, accession, species),
+      by = "accession"
+    ) %>%
+    left_join(
+      select(sra_plastid_metadata, accession = Run, bioproject = BioProject),
+      by = "accession"
+    ) %>%
+    mutate(genus = genus_of(species))
+  sra <- filter(samples, is_sra_run(accession))
+  sanger <- mutate(sanger_seqs, genus = genus_of(species))
+  # Label sequences by row, so names are unique
+  name_seqs <- function(seq, labels) {
+    dna <- do.call(c, unname(seq))
+    names(dna) <- labels
+    dna
+  }
+
+  # 1. Conflict with GenBank data of the same species ----
+  sra_genes <- plastome_genes %>%
+    filter(accession %in% sra$accession, target %in% loci) %>%
+    left_join(select(sra, accession, species, genus), by = "accession")
+  # Top 3 hits among other species: in the query's own genus?
+  in_genus_test <- function(query_seq, query_labels, query_species,
+                            query_genus, ref) {
+    hits <- blast_dnabin(
+      name_seqs(query_seq, query_labels),
+      name_seqs(ref$seq, as.character(seq_len(nrow(ref)))),
+      wd, max_targets = 100
+    ) %>%
+      mutate(s_species = ref$species[as.integer(sseqid)],
+             s_genus = ref$genus[as.integer(sseqid)])
+    tibble(qseqid = query_labels, q_species = query_species,
+           q_genus = query_genus) %>%
+      left_join(hits, by = "qseqid", relationship = "one-to-many") %>%
+      filter(is.na(s_species) | s_species != q_species) %>%
+      group_by(qseqid, q_genus) %>%
+      arrange(desc(bitscore), .by_group = TRUE) %>%
+      slice_head(n = 3) %>%
+      summarize(
+        in_genus = !is.na(first(q_genus)) &
+          mean(s_genus == first(q_genus), na.rm = TRUE) >= 0.5,
+        .groups = "drop"
+      )
+  }
+  per_locus <- map_df(intersect(loci, unique(sra_genes$target)), function(l) {
+    q <- filter(sra_genes, target == l)
+    ref <- filter(sanger, target == l, species %in% q$species)
+    if (nrow(q) == 0 || nrow(ref) == 0) return(NULL)
+    blast_dnabin(
+      name_seqs(q$seq, q$accession),
+      name_seqs(ref$seq, as.character(seq_len(nrow(ref)))),
+      wd, max_targets = 5000
+    ) %>%
+      mutate(
+        s_species = ref$species[as.integer(sseqid)],
+        s_accession = ref$accession[as.integer(sseqid)]
+      ) %>%
+      left_join(select(q, qseqid = accession, species), by = "qseqid") %>%
+      filter(s_species == species, length >= min_overlap) %>%
+      group_by(accession = qseqid) %>%
+      slice_max(bitscore, n = 1, with_ties = FALSE) %>%
+      ungroup() %>%
+      transmute(accession, target = l, identity = pident)
+  })
+  id_summary <- per_locus %>%
+    group_by(accession) %>%
+    summarize(
+      n_loci_compared = n(),
+      median_identity = median(identity),
+      loci_identity = paste(
+        sprintf("%s %.3f", target, identity), collapse = "; "
+      ),
+      .groups = "drop"
+    ) %>%
+    mutate(conflict = median_identity < min_identity)
+
+  # Genus tests, only for conflicting runs, on their lowest-identity locus
+  conflicts <- per_locus %>%
+    filter(accession %in% id_summary$accession[id_summary$conflict]) %>%
+    group_by(accession) %>%
+    slice_min(identity, n = 1, with_ties = FALSE) %>%
+    ungroup() %>%
+    left_join(select(sra, accession, species, genus), by = "accession")
+  genus_tests <- map_df(unique(conflicts$target), function(l) {
+    cl <- filter(conflicts, target == l)
+    ref <- filter(sanger, target == l)
+    q_sra <- filter(sra_genes, target == l, accession %in% cl$accession) %>%
+      mutate(label = paste0("sra|", accession))
+    q_gb <- filter(ref, species %in% cl$species) %>%
+      mutate(label = paste0("gb|", row_number()))
+    tests <- in_genus_test(
+      c(q_sra$seq, q_gb$seq), c(q_sra$label, q_gb$label),
+      c(q_sra$species, q_gb$species), c(q_sra$genus, q_gb$genus), ref
+    )
+    gb <- q_gb %>%
+      select(label, species, publication) %>%
+      left_join(select(tests, label = qseqid, in_genus), by = "label") %>%
+      group_by(species) %>%
+      summarize(
+        gb_in_genus = mean(coalesce(in_genus, FALSE)),
+        n_gb_seqs = n(),
+        n_gb_pubs = n_distinct(publication),
+        .groups = "drop"
+      )
+    cl %>%
+      select(accession, species) %>%
+      left_join(
+        select(tests, qseqid, sra_in_genus = in_genus) %>%
+          mutate(accession = stringr::str_remove(qseqid, "^sra\\|")) %>%
+          select(-qseqid),
+        by = "accession"
+      ) %>%
+      left_join(gb, by = "species") %>%
+      mutate(
+        genus_test_locus = l,
+        sra_in_genus = coalesce(sra_in_genus, FALSE)
+      ) %>%
+      select(-species)
+  })
+
+  # 2. Contamination from another genus in the same BioProject ----
+  all_genes <- plastome_genes %>%
+    filter(accession %in% samples$accession)
+  top_hits <- map_df(unique(all_genes$target), function(l) {
+    ref <- filter(all_genes, target == l)
+    q <- filter(ref, accession %in% sra$accession)
+    if (nrow(q) == 0 || nrow(ref) < 2) return(NULL)
+    blast_dnabin(
+      name_seqs(q$seq, q$accession), name_seqs(ref$seq, ref$accession),
+      wd, max_targets = 10
+    ) %>%
+      filter(qseqid != sseqid) %>%
+      group_by(qseqid) %>%
+      slice_max(bitscore, n = 1, with_ties = FALSE) %>%
+      ungroup() %>%
+      mutate(target = l)
+  })
+  contam <- top_hits %>%
+    left_join(
+      select(samples, qseqid = accession, q_genus = genus,
+             q_bioproject = bioproject),
+      by = "qseqid"
+    ) %>%
+    left_join(
+      select(samples, sseqid = accession, s_species = species,
+             s_genus = genus, s_bioproject = bioproject),
+      by = "sseqid"
+    ) %>%
+    group_by(accession = qseqid) %>%
+    mutate(n_loci_hit = n()) %>%
+    filter(
+      pident >= contam_identity, !is.na(q_genus), !is.na(s_genus),
+      q_genus != s_genus, !is.na(q_bioproject), q_bioproject == s_bioproject
+    ) %>%
+    count(accession, n_loci_hit, partner = sseqid, partner_species = s_species,
+          name = "contam_n_loci") %>%
+    slice_max(contam_n_loci, n = 1, with_ties = FALSE) %>%
+    ungroup() %>%
+    mutate(
+      contam_pattern = contam_n_loci >= contam_min_loci &
+        contam_n_loci >= contam_min_frac * n_loci_hit
+    )
+
+  sra %>%
+    select(accession, species, bioproject) %>%
+    left_join(id_summary, by = "accession") %>%
+    left_join(genus_tests, by = "accession") %>%
+    left_join(contam, by = "accession") %>%
+    mutate(
+      conflict = coalesce(conflict, FALSE),
+      # Contamination makes two samples look alike; the one that agrees with
+      # GenBank data of its own species is the genuine one
+      contaminated = coalesce(contam_pattern, FALSE) &
+        !coalesce(median_identity >= min_identity, FALSE),
+      verdict = case_when(
+        contaminated ~ paste0(
+          "contamination: matches ", partner_species, " (", partner,
+          ", same BioProject)"
+        ),
+        conflict & !sra_in_genus & gb_in_genus > 0.5 ~
+          "SRA wrong (genus test)",
+        conflict & sra_in_genus & gb_in_genus < 0.5 ~
+          "GenBank possibly wrong (review)",
+        conflict & n_gb_pubs >= 2 ~ "SRA wrong (GenBank studies agree)",
+        conflict ~ "undecided",
+        TRUE ~ "ok"
+      ),
+      flagged = verdict != "ok"
+    ) %>%
+    arrange(desc(flagged), median_identity)
+}
+
 #' Drop SRA runs that are misidentified or have too few loci
 #'
 #' GenBank accessions pass through unchanged; select_plastome_seqs() then
@@ -11917,11 +12214,16 @@ flag_sra_misidentified <- function(plastome_genes, plastome_metadata_renamed,
 #'
 #' @param plastome_genes Output of collapse_sra_contigs()
 #' @param sra_misid Output of flag_sra_misidentified()
+#' @param sra_conflicts Output of check_sra_conflicts()
 #' @param min_loci Minimum number of loci an SRA run must have
 #' @return Filtered plastome_genes
 filter_sra_plastome_genes <- function(plastome_genes, sra_misid,
+                                      sra_conflicts = NULL,
                                       min_loci = 20) {
-  flagged <- sra_misid$accession[sra_misid$flagged]
+  flagged <- c(
+    sra_misid$accession[sra_misid$flagged],
+    sra_conflicts$accession[sra_conflicts$flagged]
+  )
   too_few <- plastome_genes %>%
     filter(is_sra_run(accession)) %>%
     count(accession) %>%
