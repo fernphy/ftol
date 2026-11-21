@@ -173,9 +173,10 @@ is in place -- otherwise the days of tree search are thrown away.
   finished run doesn't poison the next one. After an *aborted* run on old data
   that you don't want to resume, delete the stale `*.ckp.gz` files first.)
 - **Pause:**
-  1. Comment out the `main_pipeline_cron.sh` line in the crontab (prefix it
-     `#PAUSED# `, keep a copy of `crontab -l`). Otherwise the 03:00 tick
-     relaunches the pipeline as soon as `_targets/meta/progress` is >1 h old.
+  1. Put cron on hold: `echo "<reason>" > _targets/user/.main_pipeline_hold`
+     (`main_pipeline_cron.sh` skips every tick while it exists). Otherwise
+     the 03:00 tick relaunches the pipeline as soon as
+     `_targets/meta/progress` is >1 h old. No crontab edit needed.
   2. Back up the checkpoints (`cp -p` each `sanger_N/*.ckp.gz` to a dir
      outside the repo, ~230 MB), in case one is half-written at kill time.
   3. Find the container (`docker ps`; `docker top <id> | grep -c iqtree2`
@@ -195,8 +196,8 @@ is in place -- otherwise the days of tree search are thrown away.
      continues from the old count instead of starting at 1. The
      `Command-line differs from checkpoint` warnings are expected (the
      checkpoint stored the old `--redo` command line) and harmless.
-  4. **Leave the cron line commented out until the run has finished.**
-     Re-enabling it mid-run once launched a duplicate pipeline at 03:00 (the
+  4. **Leave the hold file in place until the run has finished.**
+     Re-enabling cron mid-run once launched a duplicate pipeline at 03:00 (the
      old progress-file guard goes quiet for hours during the IQ-TREE phase),
      two runs then shared one set of checkpoints. The script now also skips
      when a container from the `run.sh` image is running, but treat that as a

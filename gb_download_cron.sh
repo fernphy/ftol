@@ -33,6 +33,18 @@ cd "${FTOL_DIR}" || exit 1
 
 echo "=== gb_download cron start: $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
 
+# Hold: while this file exists, never start a run (e.g. while running this
+# pipeline by hand, or while the server is being worked on). Simpler than
+# commenting out the crontab line. Its text, if any, is the reason. Same
+# mechanism as main_pipeline_cron.sh (.main_pipeline_hold).
+HOLD_FILE="${GB_DOWNLOAD_HOLD_FILE:-${FTOL_DIR}/_targets/user/.gb_download_hold}"
+if [ -e "${HOLD_FILE}" ]; then
+  echo "gb_download: on hold (${HOLD_FILE}: $(head -c 200 "${HOLD_FILE}"))." \
+       "Remove that file to resume. Skipping this tick."
+  echo "=== gb_download cron end (exit 0, on hold): $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
+  exit 0
+fi
+
 progress="${STORE}/meta/progress"
 if [ -f "${progress}" ]; then
   age=$(( $(date +%s) - $(stat -c %Y "${progress}") ))

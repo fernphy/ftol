@@ -44,6 +44,17 @@ cd "${FTOL_DIR}" || exit 1
 
 echo "=== main_pipeline cron start: $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
 
+# Hold: while this file exists, never start a run (e.g. to check a partial
+# run before the ~10-day Sanger ML phase, or to pause between runs). Simpler
+# than commenting out the crontab line. Its text, if any, is the reason.
+HOLD_FILE="${MAIN_PIPELINE_HOLD_FILE:-${FTOL_DIR}/_targets/user/.main_pipeline_hold}"
+if [ -e "${HOLD_FILE}" ]; then
+  echo "main_pipeline: on hold (${HOLD_FILE}: $(head -c 200 "${HOLD_FILE}"))." \
+       "Remove that file to resume. Skipping this tick."
+  echo "=== main_pipeline cron end (exit 0, on hold): $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
+  exit 0
+fi
+
 # Staleness guard, same rationale as gb_download_cron.sh: targets' PID-based
 # "already running" guard doesn't cross container/PID-namespace boundaries.
 progress="${FTOL_DIR}/_targets/meta/progress"
