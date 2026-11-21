@@ -12468,6 +12468,251 @@ qc_plastome_cds <- function(cds_hits, max_stop = 10,
   list(genes = genes, qc = select(qc, -cds))
 }
 
+# Plastome (backbone) codon matrix ----
+
+#' Codon-align the CDS of one gene
+#'
+#' Translates with the plastid code (11; internal stops from RNA editing
+#' become X), aligns the amino acids with MAFFT, and threads the codons
+#' back onto the amino-acid alignment. Amino-acid columns present in fewer
+#' than `min_occupancy` of the sequences are dropped with their codons.
+#' Same method as codon_align_gene() in R/cs_functions.R, with MAFFT
+#' settings that scale to thousands of sequences.
+#'
+#' @param seqs Named character vector of in-frame CDS (no terminal stop
+#'   needed; one is removed if present).
+#' @param nt Number of MAFFT threads.
+#' @param mafft_args MAFFT alignment arguments.
+#' @param min_occupancy Minimum fraction of sequences with a residue for an
+#'   amino-acid column to be kept.
+#'
+#' @return Character matrix of nucleotides (rows named as seqs), a multiple
+#'   of 3 columns wide, starting at codon position 1.
+#'
+align_codons <- function(seqs, nt = 1, mafft_args = "--auto",
+                         min_occupancy = 0.1) {
+  seqs <- toupper(seqs)
+  has_stop <- substring(seqs, nchar(seqs) - 2) %in% c("TAA", "TAG", "TGA")
+  seqs[has_stop] <- substr(seqs[has_stop], 1, nchar(seqs[has_stop]) - 3)
+  assertthat::assert_that(all(nchar(seqs) %% 3 == 0))
+  aa <- translate_plastid_cds(seqs)
+  names(aa) <- names(seqs)
+  in_f <- tempfile(fileext = ".fa")
+  out_f <- tempfile(fileext = ".fa")
+  on.exit(unlink(c(in_f, out_f)))
+  writeLines(paste0(">", names(aa), "\n", aa), in_f)
+  status <- system2(
+    "mafft", c(mafft_args, "--amino", "--quiet", "--thread", nt, in_f),
+    stdout = out_f
+  )
+  assertthat::assert_that(status == 0, msg = "MAFFT failed")
+  aln <- Biostrings::readAAStringSet(out_f)
+  aa_mat <- do.call(rbind, strsplit(as.character(aln), ""))
+  rownames(aa_mat) <- names(aln)
+  assertthat::assert_that(setequal(rownames(aa_mat), names(seqs)))
+  nt_mat <- matrix(
+    "-", nrow(aa_mat), 3 * ncol(aa_mat),
+    dimnames = list(rownames(aa_mat), NULL)
+  )
+  for (sp in rownames(aa_mat)) {
+    s <- seqs[[sp]]
+    starts <- seq(1, nchar(s), by = 3)
+    codons <- substring(s, starts, starts + 2)
+    pos <- which(aa_mat[sp, ] != "-")
+    assertthat::assert_that(
+      length(pos) == length(codons),
+      msg = paste("Codon count does not match the alignment for", sp)
+    )
+    nt_mat[sp, as.vector(rbind(3 * pos - 2, 3 * pos - 1, 3 * pos))] <-
+      strsplit(paste(codons, collapse = ""), "")[[1]]
+  }
+  keep <- colMeans(aa_mat != "-") >= min_occupancy
+  nt_mat[, rep(keep, each = 3), drop = FALSE]
+}
+
+#' Codon-align one gene of the plastome data
+#'
+#' @param cds_tbl Tibble for one target with columns species, target and
+#'   seq (list of DNAbin), as plastome_seqs_combined_filtered.
+#' @inheritParams align_codons
+#'
+#' @return Tibble with one row: target, aln (list with the nucleotide
+#'   character matrix from align_codons()).
+#'
+align_codons_tbl <- function(cds_tbl, nt = 1, mafft_args = "--auto",
+                             min_occupancy = 0.1) {
+  loadNamespace("ape")
+  assertthat::assert_that(n_distinct(cds_tbl$target) == 1)
+  seqs <- purrr::map_chr(cds_tbl$seq, function(s) {
+    x <- as.character(s)
+    if (is.list(x)) x <- x[[1]]
+    paste(x, collapse = "")
+  })
+  names(seqs) <- cds_tbl$species
+  assertthat::assert_that(!anyDuplicated(names(seqs)))
+  tibble(
+    target = cds_tbl$target[1],
+    aln = list(align_codons(seqs, nt, mafft_args, min_occupancy))
+  )
+}
+
+#' Concatenate codon alignments into the plastome matrix
+#'
+#' @param aln_tbl Tibble from align_codons_tbl() (all genes).
+#'
+#' @return List: nt (DNAbin matrix; missing genes as gaps) and parts
+#'   (tibble of locus, start, end; each locus starts at codon position 1).
+#'
+concat_codon_alignments <- function(aln_tbl) {
+  aln_tbl <- arrange(aln_tbl, target)
+  species <- sort(unique(unlist(purrr::map(aln_tbl$aln, rownames))))
+  blocks <- purrr::map(aln_tbl$aln, function(m) {
+    out <- matrix("-", length(species), ncol(m),
+                  dimnames = list(species, NULL))
+    out[rownames(m), ] <- m
+    out
+  })
+  widths <- purrr::map_int(blocks, ncol)
+  list(
+    nt = ape::as.DNAbin(tolower(do.call(cbind, blocks))),
+    parts = tibble(
+      locus = aln_tbl$target, end = cumsum(widths),
+      start = end - widths + 1
+    ) %>%
+      select(locus, start, end)
+  )
+}
+
+#' Columns as an IQ-TREE charset range
+#'
+#' @param x Increasing column numbers.
+#'
+#' @return "start-end\\step" if x is evenly spaced (step 1 written as
+#'   "start-end"), else the columns separated by spaces.
+#'
+cols_to_charset <- function(x) {
+  if (length(x) == 1) return(as.character(x))
+  d <- unique(diff(x))
+  if (length(d) != 1) return(paste(x, collapse = " "))
+  if (d == 1) sprintf("%d-%d", x[1], x[length(x)])
+  else sprintf("%d-%d\\%d", x[1], x[length(x)], d)
+}
+
+#' Write the inputs of the plastome backbone tree
+#'
+#' Codon positions 1+2 as nucleotides, partitioned by the frozen scheme
+#' (gene x codon position groups, each with a model), and 3rd positions
+#' RY-coded as binary characters (R = 0, Y = 1; columns without variation
+#' dropped) in their own partition. RY-coding reduces composition bias and
+#' saturation at 3rd positions while keeping transversions (Woese et al.
+#' 1991; Phillips et al. 2004; Cox et al. 2014).
+#'
+#' @param codon_matrix Output of concat_codon_alignments().
+#' @param scheme Tibble with columns group, model and member ("<gene>_<1|2>"
+#'   or "ry3"), from data_raw/plastome_partition_scheme.csv.
+#' @param wd Directory to write to.
+#'
+#' @return Paths of the files written (nt12.fasta, ry3.fasta,
+#'   partitions.nex).
+#'
+write_plastome_tree_inputs <- function(codon_matrix, scheme, wd) {
+  fs::dir_create(wd)
+  nt <- as.character(codon_matrix$nt)
+  nt[] <- toupper(nt)
+  cols <- purrr::pmap_dfr(codon_matrix$parts, function(locus, start, end) {
+    tibble(col = start:end, locus = locus,
+           pos = ((start:end) - start) %% 3 + 1)
+  })
+  stopifnot(nrow(cols) == ncol(nt))
+  # 1st + 2nd positions
+  keep12 <- cols$pos != 3
+  cols12 <- cols[keep12, ] %>% mutate(file_col = row_number())
+  # 3rd positions, RY-coded
+  third <- nt[, cols$pos == 3, drop = FALSE]
+  ry <- matrix("-", nrow(third), ncol(third), dimnames = dimnames(third))
+  ry[third %in% c("A", "G", "R")] <- "0"
+  ry[third %in% c("C", "T", "Y")] <- "1"
+  ry <- ry[, apply(ry, 2, function(x) length(unique(x[x != "-"])) > 1),
+           drop = FALSE]
+  write_fasta_chr <- function(m, path) {
+    writeLines(
+      paste0(">", rownames(m), "\n", apply(m, 1, paste, collapse = "")),
+      path
+    )
+    path
+  }
+  f12 <- write_fasta_chr(nt[, keep12, drop = FALSE], fs::path(wd, "nt12.fasta"))
+  fry <- write_fasta_chr(ry, fs::path(wd, "ry3.fasta"))
+  # Charsets: one per scheme group; genes missing from the scheme go to the
+  # largest group of the same codon position
+  cols12 <- mutate(cols12, member = paste0(locus, "_", pos))
+  nt_scheme <- filter(scheme, member != "ry3")
+  missing <- setdiff(unique(cols12$member), nt_scheme$member)
+  if (length(missing) > 0) {
+    largest <- cols12 %>%
+      inner_join(nt_scheme, by = "member") %>%
+      count(group, pos) %>%
+      group_by(pos) %>%
+      slice_max(n, n = 1, with_ties = FALSE)
+    nt_scheme <- bind_rows(nt_scheme, tibble(
+      member = missing,
+      group = largest$group[match(
+        as.integer(sub(".*_", "", missing)), largest$pos
+      )]
+    ) %>%
+      left_join(distinct(scheme, group, model), by = "group"))
+  }
+  sets <- cols12 %>%
+    inner_join(nt_scheme, by = "member") %>%
+    group_by(group, member) %>%
+    summarise(def = cols_to_charset(file_col), .groups = "drop") %>%
+    group_by(group) %>%
+    summarise(def = paste(def, collapse = " "), .groups = "drop") %>%
+    left_join(distinct(nt_scheme, group, model), by = "group")
+  ry_model <- scheme$model[scheme$member == "ry3"]
+  nex <- c(
+    "#nexus", "begin sets;",
+    sprintf("  charset %s = nt12.fasta: %s;", sets$group, sets$def),
+    "  charset ry3 = ry3.fasta: *;",
+    "  charpartition mymodels =",
+    paste0(
+      "    ", c(sets$model, ry_model), ": ", c(sets$group, "ry3"),
+      c(rep(",", nrow(sets)), ";")
+    ),
+    "end;"
+  )
+  fnex <- fs::path(wd, "partitions.nex")
+  writeLines(nex, fnex)
+  c(f12, fry, fnex)
+}
+
+#' Run IQ-TREE on input files and return the consensus tree
+#'
+#' @param wd Directory with the input files; IQ-TREE runs there.
+#' @param args IQ-TREE arguments (without -pre, -nt).
+#' @param prefix Output prefix.
+#' @param nt Number of threads.
+#' @param inputs Input file paths (only for targets to track them).
+#'
+#' @return The UFBoot consensus tree (.contree), with support as node
+#'   labels.
+#'
+run_iqtree_files <- function(wd, args, prefix, nt, inputs = NULL) {
+  res <- processx::run(
+    "iqtree2", c(args, "-pre", prefix, "-nt", nt, "-redo", "-quiet"),
+    wd = wd, error_on_status = FALSE
+  )
+  if (res$status != 0) {
+    log_file <- fs::path(wd, paste0(prefix, ".log"))
+    log <- if (fs::file_exists(log_file)) readLines(log_file) else character()
+    stop(
+      "IQ-TREE failed in ", wd, ":\n",
+      paste(tail(c(res$stderr, log), 30), collapse = "\n")
+    )
+  }
+  ape::read.tree(fs::path(wd, paste0(prefix, ".contree")))
+}
+
 #' Drop SRA runs that are misidentified or have too few loci
 #'
 #' GenBank accessions pass through unchanged; select_plastome_seqs() then

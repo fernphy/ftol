@@ -633,35 +633,52 @@ tar_plan(
     target_loci,
     type_select = "sanger"
   ),
-  plastome_alignment_tbl = concatenate_plastid_sanger(
-    plastid_genes_aligned_trimmed,
-    plastid_spacers_aligned_trimmed,
-    target_loci,
-    type_select = "plastome"
-  ),
   # - ape format
   sanger_alignment = concatenate_to_ape(sanger_alignment_tbl),
-  plastome_alignment = concatenate_to_ape(plastome_alignment_tbl),
+
+  # Plastome (backbone) matrix ----
+  # Codon-aligned CDS of the plastome species only (spacers are only used
+  # in the Sanger matrix), same species filter as the gene alignments
+  plastome_cds_unaligned = plastome_seqs_combined_filtered %>%
+    filter(str_detect(target, "-", negate = TRUE)) %>%
+    anti_join(species_to_remove_custom, by = "species"),
+  tar_group_by(
+    plastome_cds_unaligned_grouped,
+    plastome_cds_unaligned,
+    target
+  ),
+  tar_target(
+    plastome_cds_aligned,
+    align_codons_tbl(plastome_cds_unaligned_grouped, nt = 2),
+    pattern = map(plastome_cds_unaligned_grouped)
+  ),
+  plastome_codon_matrix = concat_codon_alignments(plastome_cds_aligned),
+  plastome_alignment = plastome_codon_matrix$nt,
+  # Partition scheme (gene x codon position groups and models), chosen by
+  # IQ-TREE (MFP+MERGE) on the C-S exemplar set; 3rd positions RY-coded
+  tar_file_read(
+    plastome_partition_scheme,
+    path(data_raw, "plastome_partition_scheme.csv"),
+    read_csv(!!.x, show_col_types = FALSE)
+  ),
+  tar_file(
+    plastome_tree_inputs,
+    write_plastome_tree_inputs(
+      plastome_codon_matrix, plastome_partition_scheme,
+      path(int_dir, "iqtree/plastome")
+    )
+  ),
 
   # Phylogenetic analysis ----
   # Backbone consensus tree
   tar_target(
     plastome_tree,
-    iqtree(
-      plastome_alignment,
-      m = "MFP", # test model followed by ML analysis
-      bb = 1000,
+    run_iqtree_files(
+      wd = path(int_dir, "iqtree/plastome"),
+      args = c("-p", "partitions.nex", "-B", "1000", "-seed", "20220123"),
+      prefix = "plastome",
       nt = 12, # run 12 cores in parallel
-      seed = 20220123,
-      redo = TRUE, echo = TRUE, wd = path(int_dir, "iqtree/plastome"),
-      other_args = c(
-        "-mset", "GTR", # only test GTR models
-        "-mrate", "E,I,G,I+G", # don't test free-rate models
-        "-t", "PARS"
-      ),
-      tree_path = path(
-        int_dir, "iqtree/plastome/plastome_alignment.phy.contree"
-      )
+      inputs = plastome_tree_inputs
     ),
     deployment = "main"
   ),
@@ -985,9 +1002,8 @@ tar_plan(
   acc_table_wide = make_wide_acc_table(
     acc_table_long, sanger_accessions_selection
   ),
-  plastome_parts_table = make_parts_table(
-    plastome_alignment_tbl, plastome_alignment
-  ),
+  # (each locus starts at codon position 1)
+  plastome_parts_table = plastome_codon_matrix$parts,
   sanger_parts_table = make_parts_table(
     sanger_alignment_tbl, sanger_alignment
   ),

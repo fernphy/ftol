@@ -21,6 +21,13 @@ at genus level and higher following Pteridophyte Phylogeny Group (PPG) I 2016,
 modified with new genera added since that time and additional genera used in the
 World Ferns list but not included in PPG I.
 
+- plastome_partition_scheme.csv: Partition scheme for the plastome backbone
+tree. Columns: group (partition name), model (substitution model), member
+(gene and codon position, e.g. rbcL_1, or ry3 for the RY-coded 3rd codon
+positions of all genes). Chosen with IQ-TREE (MFP+MERGE) on a codon
+alignment of 77 plastid coding genes from 116 exemplar plastomes; model
+parameters are re-estimated on the full matrix.
+
 - ref_aln: Folder containing reference FASTA files for extracting sequences with 
 SuperCrunch. Each FASTA file is named after the target locus (gene or spacer
 region). Sequences within each FASTA file named by species and GenBank accession
