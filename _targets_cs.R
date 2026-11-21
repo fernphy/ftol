@@ -28,6 +28,12 @@ fs::dir_create(cs_results)
 
 # Threads per IQ-TREE run: kept low so a main run keeps most of the CPU
 cs_nt <- 8
+# Threads for the slow site-heterogeneous run (Step 5 d)
+cs_nt_big <- 16
+
+# Up to 3 IQ-TREE runs at once (3 x 8-16 threads, with a main run's 12 on
+# 56 cores)
+tar_option_set(controller = crew::crew_controller_local(workers = 3))
 
 tar_plan(
   # Frozen inputs ----
@@ -174,5 +180,83 @@ tar_plan(
   ),
   codon_unpart_summary = summarise_cs_tree(
     codon_tree_unpart$tree, cs_taxa, "codon_unpartitioned"
+  ),
+
+  # Step 5: partitioned and LBA-robust models, on the codon matrix ----
+  # (The superCRUNCH matrix has no codon frame, so it can't be partitioned
+  # by codon position or translated.) One directory per run, a-e as in
+  # docs/cs_investigation_plan.md.
+  tar_file(
+    step5_inputs,
+    write_step5_inputs(codon_matrix, fs::path(cs_dir, "step5"))
+  ),
+  step5_args = list(
+    a = c("-s", "nt.fasta", "-p", "partitions.nex"),
+    b = c("-s", "nt12.fasta", "-p", "partitions.nex"),
+    c = c("-p", "partitions.nex"),
+    e = c("-s", "aa.fasta", "-p", "partitions.nex")
+  ),
+  # a, b, c, e: best model per partition, similar partitions merged
+  tar_target(
+    step5_tree,
+    run_cs_iqtree_files(
+      wd = fs::path(cs_dir, "step5", names(step5_args)),
+      args = c(
+        step5_args[[1]], "-m", "MFP+MERGE", "-rcluster", "10",
+        "-mrate", "E,I,G,I+G", "-B", "1000", "-alrt", "1000",
+        "-seed", "20261118"
+      ),
+      prefix = "run", nt = cs_nt, inputs = step5_inputs
+    ),
+    pattern = map(step5_args),
+    iteration = "list"
+  ),
+  # d: site-heterogeneous LG+C60+F+G, approximated with PMSF (site
+  # frequencies from a LG+F+G guide tree)
+  step5_d_guide = run_cs_iqtree_files(
+    wd = fs::path(cs_dir, "step5", "d"),
+    args = c("-s", "aa.fasta", "-m", "LG+F+G", "-seed", "20261118"),
+    prefix = "guide", nt = cs_nt_big, inputs = step5_inputs
+  ),
+  step5_d_tree = run_cs_iqtree_files(
+    wd = fs::path(cs_dir, "step5", "d"),
+    args = c(
+      "-s", "aa.fasta", "-m", "LG+C60+F+G", "-ft", "guide.treefile",
+      "-B", "1000", "-alrt", "1000", "-seed", "20261118"
+    ),
+    prefix = "pmsf", nt = cs_nt_big,
+    inputs = c(step5_inputs, step5_d_guide$lnl)
+  ),
+  # d2: as d, but with run e's tree (conventional S-(C+P)) as the PMSF
+  # guide tree, to test whether d's result depends on its guide tree (the
+  # LG+F+G guide tree has C-S)
+  step5_d2_tree = run_cs_iqtree_files(
+    wd = fs::path(cs_dir, "step5", "d"),
+    args = c(
+      "-s", "aa.fasta", "-m", "LG+C60+F+G", "-ft", "../e/run.treefile",
+      "-B", "1000", "-alrt", "1000", "-seed", "20261118"
+    ),
+    prefix = "pmsf_eguide", nt = cs_nt_big,
+    inputs = c(step5_inputs, step5_tree[[4]]$lnl)
+  ),
+  step5_summary = bind_rows(
+    purrr::map2_dfr(
+      step5_tree, names(step5_args),
+      ~ summarise_cs_tree(.x$tree, cs_taxa, paste0("step5_", .y)) %>%
+        mutate(lnl = .x$lnl, bic = .x$bic)
+    ),
+    summarise_cs_tree(step5_d_tree$tree, cs_taxa, "step5_d") %>%
+      mutate(lnl = step5_d_tree$lnl, bic = step5_d_tree$bic),
+    summarise_cs_tree(step5_d2_tree$tree, cs_taxa, "step5_d2") %>%
+      mutate(lnl = step5_d2_tree$lnl, bic = step5_d2_tree$bic)
+  ),
+  tar_file(
+    step5_summary_file,
+    write_csv_tar(
+      bind_rows(
+        baseline_summary, codon_unpart_summary, step5_summary
+      ),
+      fs::path(cs_results, "step5_summary.csv")
+    )
   )
 )

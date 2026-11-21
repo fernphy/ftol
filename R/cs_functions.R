@@ -652,3 +652,192 @@ write_codon_matrix <- function(codon_matrix, out_dir) {
   ), aa_nex)
   c(nt_file, aa_file, nt_nex, aa_nex)
 }
+
+# Step 5: partitioned and LBA-robust models ----
+
+#' Codon position of each column of the codon matrix
+#'
+#' @param nt_parts Gene table from build_codon_matrix() (locus, start, end).
+#'
+#' @return Tibble with one row per column: col, locus, pos (1, 2 or 3).
+#'
+codon_columns <- function(nt_parts) {
+  purrr::pmap_dfr(nt_parts, function(locus, start, end) {
+    tibble(
+      col = start:end, locus = locus, pos = ((start:end) - start) %% 3 + 1
+    )
+  })
+}
+
+#' Columns as an IQ-TREE charset range
+#'
+#' @param x Increasing column numbers.
+#'
+#' @return "start-end\\step" if x is evenly spaced (step 1 written as
+#'   "start-end"), else the columns separated by spaces.
+#'
+col_ranges <- function(x) {
+  d <- unique(diff(x))
+  if (length(x) == 1) return(as.character(x))
+  if (length(d) != 1) return(paste(x, collapse = " "))
+  if (d == 1) sprintf("%d-%d", x[1], x[length(x)])
+  else sprintf("%d-%d\\%d", x[1], x[length(x)], d)
+}
+
+#' Write a nexus partition file
+#'
+#' @param charsets Named character vector: name = IQ-TREE charset
+#'   definition (e.g. "aln.fasta: 1-30").
+#' @param path File to write.
+#'
+#' @return path
+#'
+write_charsets <- function(charsets, path) {
+  writeLines(c(
+    "#nexus", "begin sets;",
+    sprintf("  charset %s = %s;", names(charsets), charsets),
+    "end;"
+  ), path)
+  path
+}
+
+#' Write a matrix of characters as FASTA
+#'
+#' @param m Character matrix, rownames are tip names.
+#' @param path File to write.
+#'
+#' @return path
+#'
+write_chr_fasta <- function(m, path) {
+  writeLines(
+    paste0(">", rownames(m), "\n", apply(m, 1, paste, collapse = "")),
+    path
+  )
+  path
+}
+
+#' Write the input files of the Step 5 runs
+#'
+#' Each run gets a directory with its alignment(s) and partition file, so
+#' that IQ-TREE can be run on files (the iqtree() wrapper takes only one
+#' DNAbin alignment).
+#'
+#' - a: all positions, gene x codon position partitions
+#' - b: positions 1+2 only, gene x codon position partitions
+#' - c: positions 1+2 as nucleotides (gene x position), 3rd positions
+#'   RY-coded as binary (R = 0, Y = 1), one partition
+#' - d, e: amino acids (unpartitioned for d, by gene for e)
+#'
+#' @param codon_matrix Output of build_codon_matrix().
+#' @param out_dir Directory to write to (one subdirectory per run).
+#'
+#' @return Paths of the files written.
+#'
+write_step5_inputs <- function(codon_matrix, out_dir) {
+  nt <- codon_matrix$nt
+  class(nt) <- "DNAbin"
+  nt <- as.character(nt)
+  nt[] <- toupper(nt)
+  cols <- codon_columns(codon_matrix$nt_parts)
+  stopifnot(nrow(cols) == ncol(nt))
+  dirs <- fs::path(out_dir, c("a", "b", "c", "d", "e"))
+  fs::dir_create(dirs)
+  # Charsets of gene x position in an alignment made of columns `keep`
+  gene_pos_sets <- function(keep, file) {
+    sub <- cols[keep, ] %>% mutate(new_col = row_number())
+    sets <- sub %>%
+      group_by(locus, pos) %>%
+      summarise(def = col_ranges(new_col), .groups = "drop") %>%
+      arrange(match(locus, codon_matrix$nt_parts$locus), pos)
+    purrr::set_names(
+      paste0(file, ": ", sets$def), paste0(sets$locus, "_", sets$pos)
+    )
+  }
+  out <- character()
+  # a
+  f <- write_chr_fasta(nt, fs::path(dirs[1], "nt.fasta"))
+  out <- c(out, f, write_charsets(
+    gene_pos_sets(seq_len(ncol(nt)), "nt.fasta"),
+    fs::path(dirs[1], "partitions.nex")
+  ))
+  # b and c share the 1+2 alignment
+  keep12 <- cols$pos != 3
+  for (d in dirs[2:3]) {
+    out <- c(out, write_chr_fasta(nt[, keep12], fs::path(d, "nt12.fasta")))
+  }
+  out <- c(out, write_charsets(
+    gene_pos_sets(which(keep12), "nt12.fasta"),
+    fs::path(dirs[2], "partitions.nex")
+  ))
+  # c: 3rd positions RY-coded
+  third <- nt[, cols$pos == 3]
+  ry <- matrix("-", nrow(third), ncol(third), dimnames = dimnames(third))
+  ry[third %in% c("A", "G", "R")] <- "0"
+  ry[third %in% c("C", "T", "Y")] <- "1"
+  # Drop columns with no variation or only gaps after recoding
+  informative <- apply(ry, 2, function(x) length(unique(x[x != "-"])) > 1)
+  ry <- ry[, informative]
+  out <- c(out, write_chr_fasta(ry, fs::path(dirs[3], "ry3.fasta")))
+  out <- c(out, write_charsets(
+    c(gene_pos_sets(which(keep12), "nt12.fasta"),
+      ry3 = "ry3.fasta: *"),
+    fs::path(dirs[3], "partitions.nex")
+  ))
+  # d and e
+  aa <- codon_matrix$aa
+  for (d in dirs[4:5]) {
+    out <- c(out, write_chr_fasta(aa, fs::path(d, "aa.fasta")))
+  }
+  p <- codon_matrix$aa_parts
+  out <- c(out, write_charsets(
+    purrr::set_names(sprintf("aa.fasta: %d-%d", p$start, p$end), p$locus),
+    fs::path(dirs[5], "partitions.nex")
+  ))
+  unname(out)
+}
+
+#' Run IQ-TREE on input files
+#'
+#' @param wd Directory with the input files; IQ-TREE runs there.
+#' @param args Character vector of IQ-TREE arguments (without -pre, -nt).
+#' @param prefix Output prefix.
+#' @param nt Number of threads.
+#' @param inputs Paths of the input files (only for targets to track them).
+#'
+#' @return List: tree (the .treefile, with SH-aLRT/UFBoot labels if
+#'   computed), log (lines of the .log) and the best score from .iqtree.
+#'
+run_cs_iqtree_files <- function(wd, args, prefix, nt, inputs = NULL) {
+  res <- processx::run(
+    "iqtree2",
+    c(args, "-pre", prefix, "-nt", nt, "-redo", "-quiet"),
+    wd = wd, error_on_status = FALSE
+  )
+  log_file <- fs::path(wd, paste0(prefix, ".log"))
+  log <- if (fs::file_exists(log_file)) readLines(log_file) else character()
+  if (res$status != 0) {
+    stop(
+      "IQ-TREE failed in ", wd, ":\n",
+      paste(tail(c(res$stderr, log), 30), collapse = "\n")
+    )
+  }
+  iq <- readLines(fs::path(wd, paste0(prefix, ".iqtree")))
+  list(
+    tree = ape::read.tree(fs::path(wd, paste0(prefix, ".treefile"))),
+    log = log,
+    lnl = iq_number(iq, "^Log-likelihood of the tree: "),
+    bic = iq_number(iq, "^Bayesian information criterion \\(BIC\\) score: ")
+  )
+}
+
+#' First number after a label in a .iqtree report
+#'
+#' @param iq Lines of the .iqtree file.
+#' @param label Regular expression of the label.
+#'
+#' @return Number (NA if the label is not found).
+#'
+iq_number <- function(iq, label) {
+  x <- grep(label, iq, value = TRUE)[1]
+  as.numeric(stringr::str_extract(sub(label, "", x), "^-?[0-9.]+"))
+}

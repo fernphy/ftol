@@ -265,3 +265,42 @@ Steps 4–7 depend on what Steps 2 and 3 show.
   residues). Outputs: codon and amino-acid alignments, gene × codon
   position and per-gene partition files. A tree on the codon matrix with
   the baseline model and settings isolates the effect of the matrix.
+
+- 2026-11-19: Step 4 first result. The codon matrix has 116 tips × 57,444
+  columns (77 genes; 8,437 CDS used). With the baseline model and settings
+  (unpartitioned GTR family), **C-S drops from 100/100 to 88.4/92**
+  (SH-aLRT/UFBoot), against 100/100 for the superCRUNCH matrix on the
+  same 116 tips. Ferns minus Equisetales drops to 7.8/53. So removing
+  introns and flanking sequence and aligning by codon weakens C-S, before
+  any model change. Step 5 (partitioned and LBA-robust models) is next.
+
+- 2026-11-20: Step 5 results (codon matrix, 116 tips; SH-aLRT/UFBoot).
+  Run on the codon matrix only: the superCRUNCH matrix has no codon
+  frame. Summary table: `_targets/user/results/cs/step5_summary.csv`.
+
+  | Run | Sister of Cyatheales | Support |
+  |---|---|---|
+  | a: all positions, gene × position, MFP+MERGE | Salviniales | C-S 36.1/68 |
+  | b: positions 1+2 only | Polypodiales | C+P 100/100, core lepto. 39.4/64 |
+  | c: 1+2 + RY-coded 3rd | Polypodiales | C+P 100/100, core lepto. 40.2/73 |
+  | d: AA LG+C60+F+G PMSF (LG+F+G guide, has C-S) | Salviniales | C-S 99.6/99 |
+  | d2: as d, guide tree from run e (S+(C+P)) | Salviniales | C-S 62.5/71 |
+  | e: AA by gene, MFP+MERGE | Polypodiales | C+P 100/100, core lepto. 37.7/62 |
+
+  ("core lepto." = Salviniales + Cyatheales + Polypodiales as a clade. C+P
+  is the node that separates S+(C+P) from C-S.)
+
+  - Partitioning by codon position weakens C-S, and without the raw 3rd
+    positions (b, c) the conventional S+(C+P) wins with C+P at 100/100;
+    what becomes weakly supported is the core leptosporangiate clade
+    itself (whether Salviniales groups with C+P at all).
+  - AA under C60 still gives C-S, but its support depends strongly on the
+    PMSF guide tree (99/99 vs 62/71). The d/d2 likelihoods are not
+    comparable (different site profiles). AA partitioned by gene (e)
+    gives S+(C+P). d has a lower BIC than e on the same data.
+  - Equisetales is sister to Psilotales + Ophioglossales in every Step 5
+    tree (it was sister to the other ferns in the baselines).
+  - So no single model removes C-S cleanly: the signal for Salviniales'
+    position is weak and model-dependent once the matrix is cleaned. Next:
+    Step 7 topology tests (AU of C-S vs S+(C+P) under each data type) and
+    per-gene / per-position site-likelihood differences, then Step 6.
