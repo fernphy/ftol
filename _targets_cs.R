@@ -250,6 +250,19 @@ tar_plan(
     summarise_cs_tree(step5_d2_tree$tree, cs_taxa, "step5_d2") %>%
       mutate(lnl = step5_d2_tree$lnl, bic = step5_d2_tree$bic)
   ),
+  # Reference proteins for the main pipeline's miniprot extraction ----
+  # Annotated CDS that passed the Step 4 QC and are within 5% of their
+  # gene's median length (longer or shorter annotations made miniprot
+  # over-extend or clip genes). Frozen by copying the file to
+  # _targets/user/data_raw/ref_proteins/ (see docs/plastome_cds_plan.md).
+  tar_file(
+    ref_proteins_file,
+    write_ref_proteins(
+      filter(codon_cds, keep_reason == "ok", abs(len_rel - 1) <= 0.05),
+      fs::path(cs_results, "plastid_ref_proteins.faa")
+    )
+  ),
+
   # Step 7: signal diagnostics ----
   # Constrained searches for the three arrangements of Cyatheales (C),
   # Salviniales (S) and Polypodiales (P) under each Step 5 data type and

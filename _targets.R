@@ -443,23 +443,60 @@ tar_plan(
       load_sra_contigs(sra_plastid_contigs_file, target_plastome_accessions)
     )
   ),
-  # Extract target genes and spacers with superCRUNCH
+  # Extract coding genes with miniprot (protein-to-genome alignment), so
+  # that they are CDS only (no introns or flanking sequence) and in frame;
+  # superCRUNCH loci carried introns and flanks, which drove a spurious
+  # Cyatheales + Salviniales backbone (docs/cs_investigation_plan.md,
+  # docs/plastome_cds_plan.md). Reference proteins: annotated plastid CDS
+  # of the C-S exemplar set, built by the cs_investigation project.
+  tar_file(
+    ref_proteins_file,
+    path(data_raw, "ref_proteins", "plastid_ref_proteins.faa")
+  ),
+  # - batches of genomes (all contigs of an SRA run in the same batch)
+  tar_group_by(
+    plastome_fasta_batches,
+    mutate(
+      plastome_fasta,
+      batch = as.integer(factor(str_remove(accession, "_c[0-9]+$"))) %% 40
+    ),
+    batch
+  ),
+  tar_target(
+    plastome_cds_hits,
+    extract_cds_miniprot(
+      plastome_fasta_batches, ref_proteins_file, target_plastome_genes,
+      threads = 2
+    ),
+    pattern = map(plastome_fasta_batches)
+  ),
+  # - QC (frameshifts, internal stops, length), SRA contigs collapsed to
+  #   their run
+  plastome_cds_qc = qc_plastome_cds(plastome_cds_hits),
+  tar_file(
+    plastome_cds_qc_file,
+    write_csv_tar(
+      plastome_cds_qc$qc, path(results_dir, "plastome_cds_qc.csv")
+    )
+  ),
+  # Spacers (used only in the Sanger matrix) still come from superCRUNCH
   tar_target(
     fern_plastome_loci_extract_res,
     extract_from_ref_blast(
-      query_seqtbl = mutate(plastome_fasta, gene = target_plastome_loci),
+      query_seqtbl = mutate(plastome_fasta, gene = target_spacers),
       ref_seqtbl = fern_ref_seqs,
-      target = target_plastome_loci,
+      target = target_spacers,
       blast_flavor = "dc-megablast",
       other_args = c("-m", "span", "--threads", "4")
     ),
-    pattern = map(target_plastome_loci)
+    pattern = map(target_spacers)
   ),
   # (collapse_sra_contigs() keeps the best hit per SRA run and locus)
-  plastome_genes_extracted = clean_extract_res(
-    fern_plastome_loci_extract_res, "dc-megablast"
-  ) %>%
-    collapse_sra_contigs(),
+  plastome_genes_extracted = bind_rows(
+    plastome_cds_qc$genes,
+    clean_extract_res(fern_plastome_loci_extract_res, "dc-megablast") %>%
+      collapse_sra_contigs()
+  ),
   # Check SRA runs: drop those whose sequences match another family than
   # their label, or with too few loci (GenBank accessions pass through)
   sra_plastome_misid = flag_sra_misidentified(

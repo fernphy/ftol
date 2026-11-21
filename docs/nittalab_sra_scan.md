@@ -148,10 +148,17 @@ The `sra_plastid_metadata` and `sra_plastid_contigs_file` targets in
 2. The remaining runs are added to the GenBank plastomes in
    `plastome_metadata_raw`, so their names are resolved the same way. New
    unresolved names surface at the usual name-resolution checkpoints.
-3. Their contigs go through the same superCRUNCH extraction.
-4. `collapse_sra_contigs()` keeps the best hit per run and locus.
-5. SRA runs are dropped if they are flagged as misidentified, or if they
-   have fewer than 20 loci.
+3. Their contigs go through the same extraction as GenBank plastomes:
+   miniprot for the 77 coding genes (all contigs of a run in one miniprot
+   run; `extract_cds_miniprot()`), and superCRUNCH for the two spacers.
+4. One sequence per run and locus: `qc_plastome_cds()` keeps the
+   best-scoring CDS that passes the frame and length QC, and
+   `collapse_sra_contigs()` keeps the longest spacer hit.
+5. SRA runs are dropped if they are flagged as misidentified
+   (`flag_sra_misidentified()`), if they conflict with GenBank data of the
+   same species or look cross-contaminated (`check_sra_conflicts()`;
+   flagged runs in `results/sra_runs_flagged.csv`), or if they have fewer
+   than 20 loci.
 6. `select_plastome_seqs()` then picks the best accession per species from
    GenBank and SRA together.
 

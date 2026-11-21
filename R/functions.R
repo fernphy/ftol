@@ -12207,6 +12207,267 @@ check_sra_conflicts <- function(plastome_genes, plastome_metadata_renamed,
     arrange(desc(flagged), median_identity)
 }
 
+# CDS extraction with miniprot ----
+
+#' Translate plastid CDS into reference proteins for miniprot
+#'
+#' Uses the bacterial/plastid genetic code (11). The terminal stop is dropped
+#' and internal stops (from RNA editing) become X.
+#'
+#' @param cds Character vector of CDS (in frame, starting at the first
+#'   codon).
+#'
+#' @return Character vector of protein sequences.
+#'
+translate_plastid_cds <- function(cds) {
+  code <- Biostrings::getGeneticCode("11")
+  dna <- Biostrings::DNAStringSet(substr(cds, 1, 3 * (nchar(cds) %/% 3)))
+  aa <- as.character(suppressWarnings(
+    Biostrings::translate(dna, genetic.code = code, if.fuzzy.codon = "X")
+  ))
+  gsub("\\*", "X", sub("\\*$", "", aa))
+}
+
+#' Write reference proteins for miniprot
+#'
+#' @param ref_cds Tibble with columns accession, target (gene) and cds.
+#' @param path FASTA file to write; headers are "<gene>|<accession>".
+#'
+#' @return path
+#'
+write_ref_proteins <- function(ref_cds, path) {
+  fs::dir_create(fs::path_dir(path))
+  prot <- translate_plastid_cds(ref_cds$cds)
+  writeLines(
+    paste0(">", ref_cds$target, "|", ref_cds$accession, "\n", prot), path
+  )
+  path
+}
+
+#' Run miniprot on a set of genome sequences
+#'
+#' @param genomes Named character vector of genome (or contig) sequences.
+#' @param ref_proteins Path to the reference protein FASTA
+#'   (write_ref_proteins()).
+#' @param other_args Other miniprot arguments (e.g. c("-F", "10")).
+#' @param threads Number of threads.
+#' @param miniprot Path to the miniprot executable.
+#'
+#' @return Character vector of the GFF output lines (with ##PAF lines).
+#'
+run_miniprot <- function(genomes, ref_proteins, other_args = NULL,
+                         threads = 1,
+                         miniprot = "/env/cs/bin/miniprot") {
+  tmp <- tempfile(fileext = ".fa")
+  on.exit(unlink(tmp))
+  writeLines(paste0(">", names(genomes), "\n", genomes), tmp)
+  res <- processx::run(
+    miniprot,
+    c("-t", threads, "--gff", other_args, tmp, ref_proteins),
+    error_on_status = TRUE
+  )
+  strsplit(res$stdout, "\n")[[1]]
+}
+
+#' Parse miniprot GFF output into the best alignment per contig and gene
+#'
+#' @param gff Lines from run_miniprot().
+#' @param genomes The genome sequences given to run_miniprot().
+#'
+#' @return Tibble with one row per contig and gene (the alignment with the
+#'   highest score; ties: highest identity): contig, target (gene), ref
+#'   (reference protein), score, identity, positive, q_len, q_cov
+#'   (fraction of the reference aligned), n_fs (frameshifts), n_stop
+#'   (in-frame stops), and cds (the spliced CDS nucleotide sequence, on the
+#'   coding strand).
+#'
+parse_miniprot_gff <- function(gff, genomes) {
+  paf <- grep("^##PAF\t", gff)
+  if (length(paf) == 0) {
+    return(tibble(
+      contig = character(), target = character(), ref = character(),
+      score = numeric(), identity = numeric(), positive = numeric(),
+      q_len = integer(), q_cov = numeric(), n_fs = integer(),
+      n_stop = integer(), cds = character()
+    ))
+  }
+  rows <- strsplit(gff[!startsWith(gff, "#") & gff != ""], "\t")
+  feat <- tibble(
+    contig = purrr::map_chr(rows, 1),
+    type = purrr::map_chr(rows, 3),
+    start = as.integer(purrr::map_chr(rows, 4)),
+    end = as.integer(purrr::map_chr(rows, 5)),
+    strand = purrr::map_chr(rows, 7),
+    attr = purrr::map_chr(rows, 9)
+  ) %>%
+    mutate(
+      id = dplyr::if_else(
+        type == "mRNA",
+        stringr::str_match(attr, "ID=([^;]+)")[, 2],
+        stringr::str_match(attr, "Parent=([^;]+)")[, 2]
+      )
+    )
+  # Each ##PAF line precedes its mRNA; take the stats from it
+  p <- strsplit(sub("^##PAF\t", "", gff[paf]), "\t")
+  tag <- function(x, t) {
+    v <- grep(paste0("^", t, ":"), x, value = TRUE)
+    if (length(v) == 0) NA_real_ else as.numeric(sub("^[^:]+:[^:]+:", "", v))
+  }
+  mrna <- filter(feat, type == "mRNA")
+  stopifnot(length(p) == nrow(mrna))
+  aln <- tibble(
+    id = mrna$id,
+    contig = mrna$contig,
+    strand = mrna$strand,
+    ref = purrr::map_chr(p, 1),
+    q_len = as.integer(purrr::map_chr(p, 2)),
+    q_start = as.integer(purrr::map_chr(p, 3)),
+    q_end = as.integer(purrr::map_chr(p, 4)),
+    score = purrr::map_dbl(p, tag, "AS"),
+    n_fs = as.integer(purrr::map_dbl(p, tag, "fs")),
+    n_stop = as.integer(purrr::map_dbl(p, tag, "st")),
+    identity = as.numeric(
+      stringr::str_match(mrna$attr, "Identity=([0-9.]+)")[, 2]
+    ),
+    positive = as.numeric(
+      stringr::str_match(mrna$attr, "Positive=([0-9.]+)")[, 2]
+    )
+  ) %>%
+    mutate(
+      target = sub("\\|.*", "", ref),
+      q_cov = (q_end - q_start) / q_len
+    )
+  # Splice the CDS only for the best hit per contig and gene
+  aln <- aln %>%
+    arrange(desc(score), desc(identity)) %>%
+    distinct(contig, target, .keep_all = TRUE)
+  cds_feat <- filter(feat, type == "CDS", id %in% aln$id)
+  seq_of <- split(cds_feat, cds_feat$id)
+  aln$cds <- purrr::map_chr(aln$id, function(i) {
+    f <- seq_of[[i]]
+    g <- genomes[[f$contig[1]]]
+    if (f$strand[1] == "-") {
+      f <- arrange(f, desc(start))
+      s <- purrr::map_chr(seq_len(nrow(f)), function(k) {
+        as.character(Biostrings::reverseComplement(
+          Biostrings::DNAString(substr(g, f$start[k], f$end[k]))
+        ))
+      })
+    } else {
+      f <- arrange(f, start)
+      s <- substring(g, f$start, f$end)
+    }
+    paste(s, collapse = "")
+  })
+  select(
+    aln, contig, target, ref, score, identity, positive, q_len, q_cov,
+    n_fs, n_stop, cds
+  )
+}
+
+#' Best miniprot alignment per contig and gene
+#'
+#' @param aln Output of parse_miniprot_gff().
+#'
+#' @return One row per contig and target: the alignment with the highest
+#'   score (ties: highest identity).
+#'
+best_miniprot_hits <- function(aln) {
+  aln %>%
+    arrange(desc(score), desc(identity)) %>%
+    distinct(contig, target, .keep_all = TRUE)
+}
+
+#' Extract plastid CDS from genomes or contigs with miniprot
+#'
+#' miniprot is run once per genome (all contigs of an SRA run together):
+#' it reports only the alignments of each reference protein that score
+#' close to that protein's best one, so with many genomes in one run most
+#' genomes would miss genes.
+#'
+#' @param fasta_tbl Tibble with columns accession (GenBank accession or SRA
+#'   contig, "<run>_c<i>") and seq (DNAbin), as plastome_fasta.
+#' @param ref_proteins Path to the reference protein FASTA.
+#' @param target_genes Genes to keep.
+#' @param other_args Other miniprot arguments.
+#' @param threads Number of threads per miniprot run.
+#'
+#' @return Tibble: accession (as in fasta_tbl), target, cds, score,
+#'   identity, q_cov, n_fs, n_stop. One row per accession (or contig) and
+#'   gene (the best hit).
+#'
+extract_cds_miniprot <- function(fasta_tbl, ref_proteins, target_genes,
+                                 other_args = c("-j", "0"), threads = 1) {
+  # as.character() on DNAbin needs ape's S3 methods registered
+  loadNamespace("ape")
+  genomes <- purrr::map_chr(fasta_tbl$seq, function(s) {
+    # DNAbin vector, or a list of one DNAbin vector
+    x <- as.character(s)
+    if (is.list(x)) x <- x[[1]]
+    toupper(paste(x, collapse = ""))
+  })
+  names(genomes) <- fasta_tbl$accession
+  genome_id <- stringr::str_remove(fasta_tbl$accession, "_c[0-9]+$")
+  purrr::map_dfr(split(genomes, genome_id), function(g) {
+    gff <- run_miniprot(g, ref_proteins, other_args, threads = threads)
+    parse_miniprot_gff(gff, g)
+  }) %>%
+    filter(target %in% target_genes) %>%
+    select(
+      accession = contig, target, cds, score, identity, q_cov, n_fs, n_stop
+    )
+}
+
+#' Quality-filter miniprot CDS and format them like extracted plastome loci
+#'
+#' SRA contigs ("<run>_c<i>") are collapsed to their run, keeping the best
+#' hit per run and gene. CDS with frameshifts, a length not a multiple of 3,
+#' too many internal stops, or a length far from the gene's median are
+#' dropped. The terminal stop codon is removed.
+#'
+#' @param cds_hits Output of extract_cds_miniprot() (all batches).
+#' @param max_stop Maximum number of internal stop codons (RNA editing
+#'   leaves some in fern plastid genes).
+#' @param min_len_rel,max_len_rel Allowed length relative to the gene's
+#'   median. The minimum is low because partial genes from fragmented SRA
+#'   assemblies are still in frame (miniprot aligns at the protein level).
+#'
+#' @return List: genes (tibble with seq (list of DNAbin named by
+#'   accession), accession and target, as plastome_genes_extracted) and qc
+#'   (all hits with the reason each was kept or dropped).
+#'
+qc_plastome_cds <- function(cds_hits, max_stop = 10,
+                            min_len_rel = 0.1, max_len_rel = 1.5) {
+  qc <- cds_hits %>%
+    mutate(accession = stringr::str_remove(accession, "_c[0-9]+$")) %>%
+    arrange(desc(score)) %>%
+    distinct(accession, target, .keep_all = TRUE) %>%
+    mutate(cds = sub("(TAA|TAG|TGA)$", "", cds), len = nchar(cds)) %>%
+    group_by(target) %>%
+    mutate(len_rel = len / median(len)) %>%
+    ungroup() %>%
+    mutate(
+      keep_reason = dplyr::case_when(
+        n_fs > 0 ~ "frameshift",
+        len %% 3 != 0 ~ "not in frame",
+        n_stop > max_stop ~ "too many stops",
+        len_rel < min_len_rel ~ "too short",
+        len_rel > max_len_rel ~ "too long",
+        .default = "ok"
+      )
+    )
+  genes <- qc %>%
+    filter(keep_reason == "ok") %>%
+    mutate(seq = purrr::map2(cds, accession, function(x, acc) {
+      ape::as.DNAbin(purrr::set_names(list(strsplit(tolower(x), "")[[1]]), acc))
+    })) %>%
+    select(seq, accession, target) %>%
+    assertr::assert_rows(
+      assertr::col_concat, assertr::is_uniq, accession, target
+    )
+  list(genes = genes, qc = select(qc, -cds))
+}
+
 #' Drop SRA runs that are misidentified or have too few loci
 #'
 #' GenBank accessions pass through unchanged; select_plastome_seqs() then

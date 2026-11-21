@@ -30,6 +30,7 @@ _targets
 └── user
     ├── data_raw
     │   ├── ref_aln
+    │   ├── ref_proteins
     │   └── restez
     │       └── sql_db
     ├── intermediates

@@ -29,6 +29,14 @@ prep_ref_seqs_plan.R
 
 - ref_aln.tar.gz: Same as ref_aln, but compressed and archived.
 
+- ref_proteins/plastid_ref_proteins.faa: Reference protein sequences for
+extracting the 77 plastid coding genes from plastomes and SRA contigs with
+miniprot. Translated (genetic code 11; internal stops from RNA editing coded
+as X) from GenBank-annotated coding sequences of exemplar plastomes spanning
+all fern orders and outgroups, keeping only those within 5% of their gene's
+median length. Sequence names are gene and GenBank accession number separated
+by "|".
+
 - target_coding_genes.txt: List of 77 coding genes to extract from plastome
 sequences. Based on list from Wei et al 2017 Genome Bio. Evol. 1647-1657,
 excluding genes with multiple copies.
@@ -39,6 +47,9 @@ https://ftp.ncbi.nih.gov/pub/taxonomy/taxdump_archive/taxdmp_2022-02-01.zip
 For a list of hashes generated with md5sum, see hash.txt
 
 ## References
+
+Li, Heng. "Protein-to-genome alignment with miniprot". Bioinformatics 39
+(2023): btad014. https://doi.org/10.1093/bioinformatics/btad014
 
 Portik, Daniel M., and John J. Wiens. "SuperCRUNCH: A Bioinformatics
 toolkit for creating and manipulating supermatrices and other large phylogenetic
