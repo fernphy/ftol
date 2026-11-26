@@ -78,9 +78,13 @@ alongside `run.sh`/`gb_download_cron.sh`):
 2. Skips the tick if `_targets/meta/progress` was touched in the last hour
    — same cross-container staleness guard as `gb_download_cron.sh`. The
    progress file goes quiet for hours during the long IQ-TREE replicates,
-   so it also skips if any container from the `run.sh` image is running.
-   These are backstops, not a substitute for the hold file (a duplicate run
-   once started at 03:00 and shared the IQ-TREE checkpoints).
+   so it also skips if any container from the `run.sh` image is running,
+   except the `gb_download` and `sra_scan` jobs: they use the same image
+   (the `IMAGE_TAG` in `run.sh`, fernphy/ftol#50) but carry an `ftol.job`
+   label. An unlabelled container (e.g. a hand-rolled `docker run`) counts
+   as a pipeline run. These are backstops, not a substitute for the hold
+   file (a duplicate run once started at 03:00 and shared the IQ-TREE
+   checkpoints).
 3. Compares `tar_read(current_release, store = "_targets_gb_store")` (the
    release `gb_download` has actually pulled) against the **last fully
    processed release**, kept in `_targets/user/.last_processed_gb_release`

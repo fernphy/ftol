@@ -75,9 +75,25 @@ fi
 # cron or a human launched it. (Two runs share one _targets store and one set
 # of IQ-TREE checkpoints and corrupt each other.)
 # IMAGE_TAG is hard-coded in run.sh and bumped by hand per release; read it
-# from there rather than duplicating/hardcoding it here.
+# from there rather than duplicating/hardcoding it here. Every container this
+# script starts uses it, so the publish step runs on the same image (and renv
+# library) as the pipeline. Never :latest, which is moved by hand and can lag
+# behind (fernphy/ftol#50).
 image_tag=$(grep -oP '(?<=^IMAGE_TAG=)\S+' run.sh | head -1)
-if docker ps --filter "ancestor=${image_tag}" --format '{{.ID}}' | grep -q .; then
+if [ -z "${image_tag}" ]; then
+  echo "main_pipeline: could not read IMAGE_TAG from run.sh."
+  echo "=== main_pipeline cron end (exit 1): $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
+  exit 1
+fi
+# Containers from that image, except the gb_download and sra_scan jobs, which
+# share the image but not the main store (they carry an ftol.job label; an
+# unlabelled container, e.g. a hand-rolled docker run, counts as a pipeline).
+pipeline_containers() {
+  docker ps --filter "ancestor=${image_tag}" \
+    --format '{{.ID}} {{.Label "ftol.job"}}' |
+    awk '$2 != "gb_download" && $2 != "sra_scan"'
+}
+if pipeline_containers | grep -q .; then
   echo "main_pipeline: a container from ${image_tag} is running (a pipeline" \
        "run is active). Skipping this tick."
   echo "=== main_pipeline cron end (exit 0, skipped): $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
@@ -91,7 +107,7 @@ fi
 docker_read() {
   docker run --rm ${HOST_USER_ARGS} -e RENV_CONFIG_SYNCHRONIZED_CHECK=FALSE \
     -v "${FTOL_DIR}":/wd -w /wd \
-    joelnitta/ftol:latest Rscript -e "$1"
+    "${image_tag}" Rscript -e "$1"
 }
 # Same, keeping only the last line that is a whole number (or nothing)
 docker_read_int() {
@@ -142,7 +158,7 @@ bash run.sh
 
 # run.sh launches a detached, --rm container; wait for it to exit.
 sleep 10
-while docker ps --filter "ancestor=${image_tag}" --format '{{.ID}}' | grep -q .; do
+while pipeline_containers | grep -q .; do
   sleep 60
 done
 
@@ -166,7 +182,7 @@ docker run --rm ${HOST_USER_ARGS} \
   -v "${FTOL_DIR}":/wd -w /wd \
   -v "${GITCONFIG_HOST_FILE}":/etc/gitconfig_persisted:ro \
   -e GIT_CONFIG_GLOBAL=/etc/gitconfig_persisted \
-  joelnitta/ftol:latest \
+  "${image_tag}" \
   Rscript -e "source('R/publish_figshare.R'); source('R/snapshot_ftol_data.R')"
 publish_status=$?
 

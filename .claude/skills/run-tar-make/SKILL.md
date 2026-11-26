@@ -223,12 +223,14 @@ a different invocation). Docker is for these image-bound scripts only; everythin
 them (`release.R`, the sibling-repo scripts, `git push`, `gh`) runs on the host.
 
 ```bash
+# Same image as the pipeline run (never :latest, which can lag behind)
+IMAGE=$(grep -oP '(?<=^IMAGE_TAG=)\S+' run.sh)
 docker run --rm \
   -e HOST_UID=$(id -u) -e HOST_GID=$(id -g) \
   -v /home/jnitta/ftol:/wd -w /wd \
   -v /home/jnitta/.gitconfig:/etc/gitconfig_persisted:ro \
   -e GIT_CONFIG_GLOBAL=/etc/gitconfig_persisted \
-  joelnitta/ftol:latest \
+  $IMAGE \
   Rscript -e "source('R/publish_figshare.R'); source('R/snapshot_ftol_data.R')"
 
 # The container can't push (the image has no `gh`, and no credentials are

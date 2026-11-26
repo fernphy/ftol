@@ -108,8 +108,9 @@ jnitta's crontab entry (daily at 00:00):
 ```
 
 `logs/` must exist and be writable by `jnitta` (it's gitignored). `flock`
-creates `.gb_download.lock` on first run (also gitignored). Adjust the image
-tag if `run.sh` moves off `joelnitta/ftol:latest`.
+creates `.gb_download.lock` on first run (also gitignored). The script runs
+the image pinned as `IMAGE_TAG` in `run.sh`, the same one as the main
+pipeline, so a new image tag only needs changing there (fernphy/ftol#50).
 
 ## Pausing and resuming the job
 

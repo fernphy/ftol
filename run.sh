@@ -8,7 +8,7 @@ mkdir -p logs
 LOG_FILE="logs/tar_make_$(date +%Y%m%d_%H%M%S).log"
 ln -sf "$(basename "$LOG_FILE")" logs/tar_make_latest.log
 
-docker run -dt --rm \
+docker run -dt --rm --label ftol.job=main_pipeline \
   -v ${PWD}:/wd -w /wd \
   -e HOST_UID=$(id -u) -e HOST_GID=$(id -g) \
   -e IMAGE_TAG=$IMAGE_TAG \

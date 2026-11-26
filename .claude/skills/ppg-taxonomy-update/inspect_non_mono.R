@@ -15,8 +15,9 @@
 # is usually one misplaced/renamed sample, not a bad taxon.
 #
 # Usage (repo root; Docker on the bare host):
+#   IMAGE=$(grep -oP '(?<=^IMAGE_TAG=)\S+' run.sh)  # the pipeline's image
 #   docker run --rm -e HOST_UID=$(id -u) -e HOST_GID=$(id -g) -v $PWD:/wd:ro \
-#     -w /wd joelnitta/ftol:latest Rscript .claude/skills/ppg-taxonomy-update/inspect_non_mono.R
+#     -w /wd $IMAGE Rscript .claude/skills/ppg-taxonomy-update/inspect_non_mono.R
 #   ... inspect_non_mono.R all     # also show taxa already handled
 suppressPackageStartupMessages({library(targets); library(tidyverse); library(ape)})
 source("R/functions.R")

@@ -53,7 +53,9 @@ CHANGE LOG
 9: Run `r/snapshot_ftol_data.R` in ftol container (interactive is recommended to account for checks). This will commit and push the new data files to https://github.com/fernphy/ftol_data
 
 ```bash
-docker run --rm -v ${PWD}:/wd -w /wd -dt --user root joelnitta/ftol:latest
+# Same image as the pipeline run: the IMAGE_TAG pinned in run.sh
+IMAGE=$(grep -oP '(?<=^IMAGE_TAG=)\S+' run.sh)
+docker run --rm -v ${PWD}:/wd -w /wd -dt --user root $IMAGE
 ```
 
 **DO NOT release new version of `ftol_data` manually.**
