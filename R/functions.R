@@ -12445,12 +12445,146 @@ extract_cds_miniprot <- function(fasta_tbl, ref_proteins, target_genes,
     )
 }
 
+#' Flag miniprot hits that are a paralog's "shadow"
+#'
+#' miniprot reports the best alignment per contig and gene, so the reference
+#' protein of one gene also aligns to a paralogous gene on the same contig
+#' (e.g. psaA protein to the psaB gene, at about 50% identity). When an
+#' assembly lacks the real gene (common in fragmented SRA assemblies), that
+#' shadow would otherwise be kept as the gene. A hit is flagged as a shadow
+#' when another hit on the same contig, for a different gene, has both a
+#' higher score and a higher identity, and contains most of the shadow's
+#' sequence. Requiring a higher identity too keeps genes that really
+#' overlap in the genome (e.g. psbD and psbC).
+#'
+#' @param hits Contig-level hits (one row per contig and gene), with columns
+#'   accession (contig name), target, score, identity and cds.
+#' @param k Length of the anchor k-mers taken from each hit's CDS.
+#' @param n_anchor Number of evenly spaced anchors per hit.
+#' @param min_shared Minimum fraction of anchors that must be found in the
+#'   better hit's CDS to call a shadow.
+#'
+#' @return `hits` with a column shadow_of: the gene whose hit the row
+#'   shadows, or NA.
+#'
+drop_paralog_shadows <- function(hits, k = 25, n_anchor = 5,
+                                 min_shared = 0.6) {
+  shadow_of <- rep(NA_character_, nrow(hits))
+  by_contig <- split(seq_len(nrow(hits)), hits$accession)
+  for (ix in by_contig[lengths(by_contig) > 1]) {
+    for (i in ix) {
+      s <- hits$cds[i]
+      if (is.na(s) || nchar(s) < k) next
+      better <- ix[
+        hits$target[ix] != hits$target[i] &
+          hits$score[ix] > hits$score[i] &
+          hits$identity[ix] > hits$identity[i]
+      ]
+      if (length(better) == 0) next
+      starts <- unique(round(seq(1, nchar(s) - k + 1, length.out = n_anchor)))
+      anchors <- substring(s, starts, starts + k - 1)
+      found <- vapply(
+        anchors, function(a) grepl(a, hits$cds[better], fixed = TRUE),
+        logical(length(better))
+      )
+      shared <- rowMeans(matrix(found, nrow = length(better)))
+      if (any(shared >= min_shared)) {
+        cand <- better[shared >= min_shared]
+        shadow_of[i] <- hits$target[cand[which.max(hits$score[cand])]]
+      }
+    }
+  }
+  hits$shadow_of <- shadow_of
+  hits
+}
+
+#' Flag low-identity CDS that another gene's protein fits better
+#'
+#' Complements drop_paralog_shadows(), which only sees a better hit on the
+#' same contig. miniprot drops weak secondary alignments, so a fragment of
+#' gene A can carry only gene B's (paralogous) hit. Here each candidate CDS
+#' is aligned again to all reference proteins; it is a paralog when another
+#' gene's protein aligns with a higher score and an identity at least
+#' `margin` higher than its own gene's protein.
+#'
+#' @param ref_proteins Path to the reference proteins (as for
+#'   extract_cds_miniprot()).
+#' @param cand Tibble with columns id (unique), target, cds, score and
+#'   identity (the original hit, used if miniprot doesn't report the own
+#'   gene's alignment again).
+#' @param margin Minimum identity advantage of the other gene.
+#' @param other_args Passed to run_miniprot(). By default miniprot outputs
+#'   only a protein's alignments scoring within 1% of its best one
+#'   (`--outs 0.99`, plus `-p`, `-N`, `--outn`); the defaults here report
+#'   them all.
+#' @param threads Number of candidates aligned in parallel. Each candidate
+#'   gets its own miniprot run: in a shared run, a protein's alignments to
+#'   different candidates compete, so the result for one candidate would
+#'   depend on which others are in the run.
+#'
+#' @return Named character vector (names = cand$id): the gene the CDS fits
+#'   better, or NA.
+#'
+find_reciprocal_paralogs <- function(cand, ref_proteins, margin = 0.1,
+                                     other_args = c(
+                                       "-j", "0", "-p", "0", "-N", "10000",
+                                       "--outn=10000", "--outs=0"
+                                     ),
+                                     threads = 1) {
+  out <- purrr::set_names(rep(NA_character_, nrow(cand)), cand$id)
+  if (nrow(cand) == 0) return(out)
+  res <- parallel::mclapply(
+    seq_len(nrow(cand)),
+    function(i) {
+      g <- purrr::set_names(cand$cds[i], cand$id[i])
+      parse_miniprot_gff(
+        run_miniprot(g, ref_proteins, other_args, threads = 1), g
+      )
+    },
+    mc.cores = threads
+  )
+  failed <- purrr::map_lgl(res, ~ inherits(.x, "try-error"))
+  assertthat::assert_that(
+    !any(failed), msg = "miniprot failed in find_reciprocal_paralogs()"
+  )
+  res <- dplyr::bind_rows(res)
+  own <- cand %>%
+    select(id, own_target = target, hit_score = score,
+           hit_identity = identity) %>%
+    left_join(
+      select(res, id = contig, own_target = target, own_score = score,
+             own_identity = identity),
+      by = c("id", "own_target")
+    ) %>%
+    mutate(
+      own_score = dplyr::coalesce(own_score, hit_score),
+      own_identity = dplyr::coalesce(own_identity, hit_identity)
+    )
+  other <- own %>%
+    inner_join(
+      select(res, id = contig, target, score, identity),
+      by = "id", relationship = "many-to-many"
+    ) %>%
+    filter(
+      target != own_target,
+      score > own_score,
+      identity >= own_identity + margin
+    ) %>%
+    arrange(desc(score)) %>%
+    distinct(id, .keep_all = TRUE)
+  out[other$id] <- other$target
+  out
+}
+
 #' Quality-filter miniprot CDS and format them like extracted plastome loci
 #'
-#' SRA contigs ("<run>_c<i>") are collapsed to their run, keeping the best
-#' hit per run and gene. CDS with frameshifts, a length not a multiple of 3,
-#' too many internal stops, or a length far from the gene's median are
-#' dropped. The terminal stop codon is removed.
+#' Every contig-level hit gets a keep_reason: "paralog shadow" (see
+#' drop_paralog_shadows()), "paralog (reciprocal)" (see
+#' find_reciprocal_paralogs()), a frameshift, a length not a multiple of 3, too
+#' many internal stops, a length far from the gene's median, or "ok". SRA
+#' contigs ("<run>_c<i>") are then collapsed to their run, keeping the
+#' best-scoring hit that passed, so a failing best hit doesn't hide a
+#' passing one on another contig. The terminal stop codon is removed.
 #'
 #' @param cds_hits Output of extract_cds_miniprot() (all batches).
 #' @param max_stop Maximum number of internal stop codons (RNA editing
@@ -12458,23 +12592,44 @@ extract_cds_miniprot <- function(fasta_tbl, ref_proteins, target_genes,
 #' @param min_len_rel,max_len_rel Allowed length relative to the gene's
 #'   median. The minimum is low because partial genes from fragmented SRA
 #'   assemblies are still in frame (miniprot aligns at the protein level).
+#'   The median is taken over the best-scoring hit per accession and gene,
+#'   so that the many short SRA fragments don't pull it down.
+#' @param ref_proteins Path to the reference proteins. If given, passing
+#'   hits with an identity below the gene's `floor_q` quantile among GenBank
+#'   plastomes are checked with find_reciprocal_paralogs(). NULL skips the
+#'   check.
+#' @param floor_q Quantile of GenBank identity (per gene) below which a hit
+#'   is checked.
+#' @param threads miniprot threads for the reciprocal check.
 #'
 #' @return List: genes (tibble with seq (list of DNAbin named by
 #'   accession), accession and target, as plastome_genes_extracted) and qc
-#'   (all hits with the reason each was kept or dropped).
+#'   (one row per accession and gene: the hit kept, or, if none passed, the
+#'   best hit with the reason it was dropped; contig is the contig it came
+#'   from and shadow_of the paralogous gene, if any).
 #'
-qc_plastome_cds <- function(cds_hits, max_stop = 10,
-                            min_len_rel = 0.1, max_len_rel = 1.5) {
-  qc <- cds_hits %>%
-    mutate(accession = stringr::str_remove(accession, "_c[0-9]+$")) %>%
+qc_plastome_cds <- function(cds_hits, ref_proteins = NULL, max_stop = 10,
+                            min_len_rel = 0.1, max_len_rel = 1.5,
+                            floor_q = 0.01, threads = 1) {
+  hits <- cds_hits %>%
+    drop_paralog_shadows() %>%
+    mutate(
+      contig = accession,
+      accession = stringr::str_remove(accession, "_c[0-9]+$"),
+      cds = sub("(TAA|TAG|TGA)$", "", cds),
+      len = nchar(cds)
+    )
+  med_len <- hits %>%
     arrange(desc(score)) %>%
     distinct(accession, target, .keep_all = TRUE) %>%
-    mutate(cds = sub("(TAA|TAG|TGA)$", "", cds), len = nchar(cds)) %>%
     group_by(target) %>%
-    mutate(len_rel = len / median(len)) %>%
-    ungroup() %>%
+    summarize(med_len = median(len), .groups = "drop")
+  qc <- hits %>%
+    left_join(med_len, by = "target") %>%
     mutate(
+      len_rel = len / med_len,
       keep_reason = dplyr::case_when(
+        !is.na(shadow_of) ~ "paralog shadow",
         n_fs > 0 ~ "frameshift",
         len %% 3 != 0 ~ "not in frame",
         n_stop > max_stop ~ "too many stops",
@@ -12482,7 +12637,30 @@ qc_plastome_cds <- function(cds_hits, max_stop = 10,
         len_rel > max_len_rel ~ "too long",
         .default = "ok"
       )
+    ) %>%
+    select(-med_len)
+  if (!is.null(ref_proteins)) {
+    # GenBank plastomes are one record each (contig == accession)
+    floors <- qc %>%
+      filter(keep_reason == "ok", contig == accession) %>%
+      group_by(target) %>%
+      summarize(id_floor = quantile(identity, floor_q), .groups = "drop")
+    cand <- qc %>%
+      mutate(id = paste0("h", dplyr::row_number())) %>%
+      left_join(floors, by = "target") %>%
+      filter(keep_reason == "ok", identity < id_floor)
+    para <- find_reciprocal_paralogs(
+      select(cand, id, target, cds, score, identity), ref_proteins,
+      threads = threads
     )
+    hit_ids <- paste0("h", seq_len(nrow(qc)))
+    is_para <- hit_ids %in% names(para)[!is.na(para)]
+    qc$shadow_of[is_para] <- para[hit_ids[is_para]]
+    qc$keep_reason[is_para] <- "paralog (reciprocal)"
+  }
+  qc <- qc %>%
+    arrange(keep_reason != "ok", desc(score)) %>%
+    distinct(accession, target, .keep_all = TRUE)
   genes <- qc %>%
     filter(keep_reason == "ok") %>%
     mutate(seq = purrr::map2(cds, accession, function(x, acc) {

@@ -470,9 +470,12 @@ tar_plan(
     ),
     pattern = map(plastome_fasta_batches)
   ),
-  # - QC (frameshifts, internal stops, length), SRA contigs collapsed to
-  #   their run
-  plastome_cds_qc = qc_plastome_cds(plastome_cds_hits),
+  # - QC (paralog hits, frameshifts, internal stops, length), SRA contigs
+  #   collapsed to their run
+  plastome_cds_qc = qc_plastome_cds(
+    plastome_cds_hits, ref_proteins_file,
+    threads = 8
+  ),
   tar_file(
     plastome_cds_qc_file,
     write_csv_tar(

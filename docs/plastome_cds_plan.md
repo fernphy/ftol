@@ -113,12 +113,50 @@ come from the new extraction.
   because `--outs` reports each protein's hits near its best score across
   the whole run; batching many genomes into one run lost genes.
 - `plastome_cds_qc` = `qc_plastome_cds()`: one CDS per accession x gene
-  (best score; SRA contigs collapse to their run), terminal stop removed;
-  drops frameshifts, CDS not a multiple of 3, more than 10 internal stops
-  (RNA editing leaves some), and CDS shorter than 0.1x or longer than 1.5x
-  the gene's median length. The low minimum keeps partial SRA genes, which
-  are still in frame. Per-gene QC table:
-  `results/plastome_cds_qc.csv`.
+  (SRA contigs collapse to their run), terminal stop removed. Every
+  contig-level hit gets a reason, and the best-scoring hit that passes is
+  kept (since 2026-11-27; before, the best hit was picked first, so a
+  failing one hid a passing hit on another contig). It drops:
+  - paralog hits (since 2026-11-27, see below);
+  - frameshifts;
+  - CDS not a multiple of 3;
+  - more than 10 internal stops (RNA editing leaves some);
+  - CDS shorter than 0.1x or longer than 1.5x the gene's median length
+    (the median is over the best hit per accession x gene). The low
+    minimum keeps partial SRA genes, which are still in frame.
+
+  Per-gene QC table: `results/plastome_cds_qc.csv` (columns `contig` and
+  `shadow_of` added).
+- **Paralog hits (fixed 2026-11-27).** miniprot reports the best alignment
+  per contig and gene, so a protein also aligns to its paralog, e.g. psaA
+  to the psaB gene at about 0.5 identity. When an assembly lacked the real
+  gene (fragmented SRA runs, and one GenBank record, MT900019 psaB), the
+  paralog was kept as the gene. 79 such hits went into the first v1.10.1
+  plastome tree (65 same-contig shadows, almost all psaA/psaB, plus 14
+  found by the reciprocal check; 70 in SRA runs, 9 in GenBank). The
+  shared psaB sequence made a 16-tip artificial Thelypteridaceae clade at
+  UFBoot 100, which `non_mono_check` caught. Two checks now drop them:
+  - `drop_paralog_shadows()`: another gene's hit on the same contig has a
+    higher score and a higher identity and contains the hit's sequence
+    (anchor k-mers). Requiring the higher identity keeps genes that really
+    overlap, e.g. psbD/psbC.
+  - `find_reciprocal_paralogs()`: hits below the gene's 1% identity
+    quantile among GenBank plastomes are aligned again to all reference
+    proteins, one miniprot run per hit, because hits in a shared run
+    compete through `--outs`. A hit is a paralog if another gene's protein
+    scores higher with at least 0.1 more identity.
+
+  This catches fragments whose own protein's alignment miniprot had
+  dropped. 14 hits are flagged, including 8 low-identity GenBank hits
+  lying over another gene (e.g. "ndhF" over rbcL).
+  - Effect on the matrix: 79 paralog hits removed; 236 genes (all SRA)
+    recovered by the best-passing rule; 41 changed (mostly a shadow
+    replaced by the real gene from another contig).
+  - Tested in `tests/testthat/test-qc_plastome_cds.R`, run by the
+    `unit_tests` target.
+  - Known limit: the per-genome miniprot run still drops a protein's
+    weaker alignments to other contigs of the same SRA run (`--outs`), so
+    a gene split over several contigs keeps only its best contig.
 - `plastome_genes_extracted` binds these genes with the two spacers from
   the superCRUNCH target (now mapped over `target_spacers` only). Then
   `flag_sra_misidentified()`, `check_sra_conflicts()`,
