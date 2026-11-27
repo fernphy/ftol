@@ -27,6 +27,28 @@ tar_option_set(
 )
 
 tar_plan(
+  # Unit tests ----
+  # testthat tests in tests/testthat. The target reruns when a test file or
+  # a function named in `fns` (or a function it calls) changes; add each
+  # newly tested function to `fns`. It always returns TRUE, so targets that
+  # depend on it (gate them with `{unit_tests; <command>}`) only wait for
+  # the tests: rerunning passing tests doesn't invalidate them, and a
+  # failing test stops them from running.
+  tar_files(
+    unit_test_files,
+    list.files("tests/testthat", "^test-.*[.]R$", full.names = TRUE)
+  ),
+  tar_target(
+    unit_tests,
+    run_unit_tests(
+      unit_test_files,
+      fns = list(
+        qc_plastome_cds = qc_plastome_cds,
+        drop_paralog_shadows = drop_paralog_shadows,
+        find_reciprocal_paralogs = find_reciprocal_paralogs
+      )
+    )
+  ),
   # Load data ----
   # PPG taxonomic database (https://github.com/pteridogroup/ppg)
   ppg_raw = load_ppg(ver = "2.1.0"),
@@ -471,11 +493,11 @@ tar_plan(
     pattern = map(plastome_fasta_batches)
   ),
   # - QC (paralog hits, frameshifts, internal stops, length), SRA contigs
-  #   collapsed to their run
-  plastome_cds_qc = qc_plastome_cds(
-    plastome_cds_hits, ref_proteins_file,
-    threads = 8
-  ),
+  #   collapsed to their run (waits for the unit tests of these functions)
+  plastome_cds_qc = {
+    unit_tests
+    qc_plastome_cds(plastome_cds_hits, ref_proteins_file, threads = 8)
+  },
   tar_file(
     plastome_cds_qc_file,
     write_csv_tar(

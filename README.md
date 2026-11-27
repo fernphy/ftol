@@ -139,6 +139,24 @@ pauses the same way with `_targets/user/.gb_download_hold`
 Use it, for example, to check a partial run before the ~10-day Sanger ML
 phase, or to keep cron from starting a run while you work on the pipeline.
 
+#### Unit tests
+
+Unit tests for pipeline functions are in [tests/testthat/](tests/testthat/)
+(testthat; fixtures in `tests/testthat/fixtures/`). They run as the
+`unit_tests` target, which reruns whenever a test file or a tested function
+changes. Targets that use the tested functions depend on it (written
+`{unit_tests; <command>}` in `_targets.R`), so they don't run if a test
+fails. Because `unit_tests` always returns `TRUE`, rerunning passing tests
+doesn't rebuild them. To test a new function, add a `test-<name>.R` file,
+add the function to the `fns` list of the `unit_tests` target (that is
+what makes targets rerun the tests when the function changes), and gate
+the target that uses it on `unit_tests`.
+To run only the tests:
+
+```
+Rscript -e 'targets::tar_make(names = "unit_tests")'
+```
+
 #### Interactive workflow (VS Code)
 
 A [.devcontainer/devcontainer.json](.devcontainer/devcontainer.json) is

@@ -11448,6 +11448,39 @@ write_tree_tar <- function(phy, file, ...) {
   file
 }
 
+#' Run the pipeline's unit tests
+#'
+#' Runs the testthat tests in the directory of `test_files`, in an
+#' environment holding `fns` (the functions being tested). Used by the
+#' unit_tests target, which names the tested functions in its command so
+#' that targets reruns it when one of them changes.
+#'
+#' @param test_files Paths to the test files (all in one directory).
+#' @param fns Named list of the functions under test.
+#'
+#' @return TRUE, always the same value, so that targets downstream of the
+#'   unit_tests target are not invalidated when the tests rerun and pass.
+#'   Errors if any test fails. The per-test summary is printed.
+#'
+run_unit_tests <- function(test_files, fns) {
+  test_dir <- unique(dirname(test_files))
+  assertthat::assert_that(
+    length(test_dir) == 1, msg = "All test files must be in one directory"
+  )
+  env <- new.env(parent = globalenv())
+  list2env(fns, envir = env)
+  res <- testthat::test_dir(
+    test_dir, env = env, reporter = "summary", stop_on_failure = TRUE,
+    load_package = "none"
+  )
+  print(
+    tibble::as_tibble(as.data.frame(res)) %>%
+      select(file, test, nb, failed, skipped, error, warning),
+    n = Inf
+  )
+  TRUE
+}
+
 # Write CSV and return path
 write_csv_tar <- function(x, file, ...) {
   readr::write_csv(x = x, file = file, ...)
