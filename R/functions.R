@@ -142,7 +142,9 @@ load_ppg <- function(ver = "0.0.0.9001") {
 #' @return A `taxlist` object containing accepted taxa at genus and higher
 #'   levels.
 dwc_to_tl <- function(ppg_full) {
-  require(taxlist)
+  # Load, don't attach: an attached taxlist stays on the (reused) crew
+  # worker, and conflicted then errors on `levels<-` in later targets
+  loadNamespace("taxlist")
 
   # Specify all higher taxonomic levels
   higher_tax_levels_all <- c(
@@ -217,13 +219,14 @@ dwc_to_tl <- function(ppg_full) {
 #' - Columns correspond to higher taxonomic ranks present in the input.
 #' - Taxon names are used instead of internal IDs.
 taxlist_to_df <- function(ppg_tl) {
-  require(taxlist)
+  # Load, don't attach (see dwc_to_tl()), so use taxlist's own levels()
+  loadNamespace("taxlist")
 
-  higher_tax_levels_used <- levels(ppg_tl)
+  higher_tax_levels_used <- taxlist::levels(ppg_tl)
 
   # Convert to dataframe, but taxa are listed as ID nums not names
   ppg_df_raw <- ppg_tl |>
-    indented_list(print = FALSE) |>
+    taxlist::indented_list(print = FALSE) |>
     rownames_to_column("tl_id") |>
     as_tibble() |>
     select(
