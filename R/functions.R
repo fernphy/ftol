@@ -2581,6 +2581,30 @@ modify_ppg <- function(ppg_raw) {
         "wfo-1000090898", # Selliguea palmata
         acceptedNameUsageID
       )
+    ) |>
+    # Alsophila gigantea Wall. ex Hook. is accepted in PPG v2.1.0, but it is
+    # the basionym of the accepted Gymnosphaera gigantea (Wall. ex Hook.)
+    # S.Y.Dong (Phytotaxa 400(2): 87, 2019), so the taxon is accepted twice.
+    # NCBI uses the Alsophila name, so its data (incl. plastome MH603068,
+    # which is nested in Gymnosphaera) resolved to Alsophila. Sink it into
+    # G. gigantea, and move its synonym Alsophila umbrosa Wall. ex Ridl.
+    # along with it. Drop both steps once PPG has the change.
+    # https://github.com/pteridogroup/ppg/issues/173
+    dwctaxon::dct_modify_row(
+      taxonID = "wfo-0001115245", # Alsophila gigantea Wall. ex Hook.
+      taxonomicStatus = "synonym",
+      acceptedNameUsageID = "wfo-1200009156", # Gymnosphaera gigantea
+      stamp_modified = FALSE
+    ) |>
+    dplyr::mutate(
+      parentNameUsageID = dplyr::if_else(
+        taxonID == "wfo-0001115245", NA_character_, parentNameUsageID
+      ),
+      acceptedNameUsageID = dplyr::if_else(
+        taxonID == "wfo-0000139773", # Alsophila umbrosa Wall. ex Ridl.
+        "wfo-1200009156",
+        acceptedNameUsageID
+      )
     )
 }
 
