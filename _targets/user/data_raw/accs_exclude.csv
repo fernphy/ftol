@@ -95,3 +95,4 @@ PV391896,plastome,Supposed to be Leucostegia immersa but all seven loci match Da
 ERR5529585,plastome,SRA run; Asplenium trichomanes subsp. inexpectans is a synonym of Asplenium inexpectans (Lovis) Landolt which is illegitimate in PPG 2.1.0 so it does not resolve
 SRR11786294,plastome,SRA run; Lophosoria revoluta (no author) is not in PPG 2.1.0
 SRR11786327,plastome,SRA run; Lophosoria christii (no author) is not in PPG 2.1.0
+MH319944,plastome,Supposed to be Goniophlebium niponicum but sequences match Lepisorus ovatus (identical to MT130595 at 49 CDS; 100% to L. ovatus Sanger rbcL/matK/rps4)
