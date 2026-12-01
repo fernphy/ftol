@@ -755,8 +755,9 @@ tar_plan(
   # - run 10 independent reps
   tar_target(
     sanger_ml_tree_rep,
-    iqtree(
+    iqtree_resume(
       sanger_alignment,
+      aln_name = "sanger_alignment.phy",
       m = "MFP", # run modelfinder and use best model
       other_args = c(
         "-mset", "GTR", # only test GTR family of models
@@ -767,10 +768,8 @@ tar_plan(
       bb = 1000,
       nt = 6, # run 6 cores in parallel for each replicate
       seed = iqtree_sanger_seeds,
-      # redo settings:
-      # - FALSE to re-start incomplete iqtree run on same data
-      # - TRUE when starting pipeline from new data
-      redo = FALSE,
+      # iqtree_resume() decides whether to resume from a checkpoint (same
+      # inputs and settings) or start over, so there is no `redo` setting
       wd = iqtree_sanger_dirs,
       tree_path = c(
         ml_tree = path(iqtree_sanger_dirs, "sanger_alignment.phy.treefile"),

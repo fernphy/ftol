@@ -165,13 +165,18 @@ is in place -- otherwise the days of tree search are thrown away.
 
 - **Why it works:** each `iqtree/sanger_N/` dir holds a `sanger_alignment.phy.
   ckp.gz` (~24 MB), rewritten every few minutes. The `sanger_ml_tree_rep`
-  target in `_targets.R` has `redo = FALSE` (committed), so no `--redo` is
-  passed and IQ-TREE logs `CHECKPOINT: Resuming analysis from ...ckp.gz`. With
-  `--redo` it would ignore the checkpoint and restart from scratch. Don't flip
-  it back to `TRUE`: that changes the target's code, so targets rebuilds it.
-  (IQ-TREE normally deletes the `.ckp.gz` when a replicate finishes, so a
-  finished run doesn't poison the next one. After an *aborted* run on old data
-  that you don't want to resume, delete the stale `*.ckp.gz` files first.)
+  target calls `iqtree_resume()` (`R/functions.R`), which decides by itself
+  (since 2026-12-01; there is no `redo` setting in `_targets.R` any more,
+  because changing it changed the target's code and so rebuilt it). It writes
+  a fingerprint of the run (MD5 of the alignment and constraint tree, plus the
+  IQ-TREE settings except threads) to `sanger_alignment.phy.fingerprint`, then:
+  same fingerprint + unfinished run with a checkpoint -> resume (IQ-TREE logs
+  `CHECKPOINT: Resuming analysis from ...ckp.gz`); same fingerprint + finished
+  run -> read the trees, no IQ-TREE; anything else (new data, or a finished
+  checkpoint from old data, which IQ-TREE refuses to resume) -> `--redo`.
+  So a pause/resume needs no code edits, and new data never resumes an old
+  checkpoint. Don't edit `iqtree()` itself for this: `mpcheck_tree` depends on
+  it (via `build_tree_from_alignment_df()`), and through it `plastome_tree`.
 - **Pause:**
   1. Put cron on hold: `echo "<reason>" > _targets/user/.main_pipeline_hold`
      (`main_pipeline_cron.sh` skips every tick while it exists). Otherwise

@@ -9318,6 +9318,107 @@ iqtree <- function(
   return(res)
 }
 
+#' Run IQ-TREE, resuming or restarting from a checkpoint as appropriate
+#'
+#' Wrapper around iqtree() for long runs (the Sanger ML replicates) that
+#' decides by itself whether to resume, instead of a `redo` setting in
+#' _targets.R (changing that would change the target's command and so rebuild
+#' it). Before starting, it writes a fingerprint of the run (MD5 of the
+#' alignment, of any constraint/partition file, and the IQ-TREE settings except
+#' the number of threads) to `<alignment>.fingerprint` in `wd`. Then:
+#'
+#' - same fingerprint, finished run (log says "Analysis results written to"
+#'   and all `tree_path` files exist): read the trees and return them, without
+#'   running IQ-TREE (same inputs and seed give the same result);
+#' - same fingerprint, unfinished run with a checkpoint: resume from it;
+#' - otherwise (no checkpoint, or a checkpoint from other inputs or settings):
+#'   start from scratch with `--redo`.
+#'
+#' @param alignment DNA alignment (DNAbin matrix).
+#' @param wd Working directory for this run.
+#' @param aln_name File name for the alignment in `wd`; IQ-TREE output files
+#'   are named after it.
+#' @param tree_path Paths of the tree files to read (named vector), as in
+#'   iqtree().
+#' @param nt Number of threads (not part of the fingerprint).
+#' @param g Optional constraint tree file.
+#' @param spp Optional partition file.
+#' @param ... Other arguments passed to iqtree() (e.g. `m`, `bb`, `seed`,
+#'   `other_args`). Do not pass `redo`.
+#'
+#' @return Tree or named list of trees, as iqtree().
+iqtree_resume <- function(
+  alignment,
+  wd,
+  aln_name = "alignment.phy",
+  tree_path = NULL,
+  nt = NULL,
+  g = NULL,
+  spp = NULL,
+  ...
+) {
+  dots <- list(...)
+  assertthat::assert_that(
+    is.null(dots$redo),
+    msg = "iqtree_resume() decides `redo` itself; don't pass it"
+  )
+  fs::dir_create(wd, recurse = TRUE)
+  aln_path <- fs::path(wd, aln_name)
+  phangorn::write.phyDat(alignment, aln_path, format = "phylip")
+  if (is.null(tree_path)) {
+    tree_path <- fs::path(wd, paste0(aln_name, ".treefile"))
+  }
+
+  # Fingerprint: input file contents plus settings (not threads or paths)
+  md5 <- function(f) if (is.null(f)) NA else unname(tools::md5sum(f))
+  # Constraint/partition files passed in other_args are hashed by content
+  other_args <- dots$other_args
+  arg_files <- other_args[!is.na(other_args) & fs::file_exists(other_args)]
+  fingerprint <- digest::digest(list(
+    aln = md5(aln_path), g = md5(g), spp = md5(spp),
+    arg_files = unname(tools::md5sum(arg_files)),
+    settings = dots[setdiff(names(dots), c("other_args", "depends", "echo"))],
+    other_args = other_args[!other_args %in% arg_files]
+  ))
+  fp_file <- fs::path(wd, paste0(aln_name, ".fingerprint"))
+  ckp_file <- fs::path(wd, paste0(aln_name, ".ckp.gz"))
+  log_file <- fs::path(wd, paste0(aln_name, ".log"))
+  same_run <- fs::file_exists(fp_file) &&
+    identical(readLines(fp_file, warn = FALSE), fingerprint)
+
+  log_done <- fs::file_exists(log_file) &&
+    any(grepl(
+      "Analysis results written to", readLines(log_file, warn = FALSE),
+      fixed = TRUE
+    ))
+
+  if (same_run && log_done && all(fs::file_exists(tree_path))) {
+    message("iqtree_resume(): finished run found in ", wd, "; reading trees")
+    trees <- lapply(tree_path, ape::read.tree)
+    return(if (length(trees) == 1) trees[[1]] else trees)
+  }
+
+  # (a finished checkpoint can't be resumed: IQ-TREE then needs --redo)
+  redo <- !(same_run && fs::file_exists(ckp_file) && !log_done)
+  message(
+    "iqtree_resume(): ",
+    if (redo) "starting from scratch" else "resuming from checkpoint",
+    " in ", wd
+  )
+  # Remove a finished log from earlier inputs first, so that an interruption
+  # before IQ-TREE rewrites it can't be mistaken for a finished run
+  if (redo && fs::file_exists(log_file)) fs::file_delete(log_file)
+  writeLines(fingerprint, fp_file)
+
+  do.call(iqtree, c(
+    list(
+      aln_path = aln_path, wd = wd, tree_path = tree_path, nt = nt,
+      g = g, spp = spp, redo = redo
+    ),
+    dots
+  ))
+}
+
 #' Infer a phylogenetic tree using FastTree
 #'
 #' Required FastTree to be installed and on user's PATH.
