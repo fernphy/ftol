@@ -9815,7 +9815,10 @@ make_taxa_exclude_tbl <- function() {
       # see Angiopteris
       "Danaea",
       # "Dasygrammitis",
-      # "Dicksonia",
+      # fast-tree artifact (GenBank 274 v1.10.1): Lophosoria_quadripinnata (rbcL
+      # + matK only; matK 100% identical to L. quesadae, so the ID is right)
+      # nests in Dicksonia; same tips as the previous release
+      "Dicksonia",
       # "Didymoglossum",
       "Dipteris",
       # "Diplazium",
@@ -9836,11 +9839,29 @@ make_taxa_exclude_tbl <- function() {
       # https://github.com/fernphy/ftol/issues/34
       "Lellingeria",
       "Leptochilus",
+      # see Dicksonia
+      "Lophosoria",
       # "Leucotrichum",
       # "Lomariocycas",
       # "Lytoneuron",
       # "Metathelypteris",
       # "Meniscium",
+      # fast-tree artifact: Mineirella_venusta (atpA + rbcL only; both 98.9%
+      # identical to M. goyazensis, its nearest match) nests in
+      # Choristosoria/Brasiliopteris; same tips as the previous release
+      "Mineirella",
+      # x Christelliopsis_palmeri (intergeneric hybrid; SRA plastome
+      # SRR18497013) is sister to Menisciopsis_boydiae in the plastome tree
+      # (UFBoot 79), and Plesioneuron_subglabrum (SRA plastome SRR18496926,
+      # no GenBank data to check it against) groups with M. rubida +
+      # M. rubrinervis (UFBoot 50). In the plastome tree Chingia also splits
+      # Menisciopsis, at UFBoot 48. In the nuclear tree of Fawcett et al. 2021
+      # (doi:10.1600/036364421X16370109698650) Menisciopsis is monophyletic,
+      # C. x palmeri falls in Christella (so a Menisciopsis plastid fits a
+      # hybrid) and P. subglabrum is sister to P. archboldiae. Its short SRA
+      # CDS (32 genes, 114-558 bp) best-match ten different genera, so it is
+      # probably chimeric. Leave for the ML tree
+      "Menisciopsis",
       "Mesophlebion",
       # Terpsichore pacifica / T. vascoana are nom. inval. (no genus
       # combination published) but their accessions place correctly here.
