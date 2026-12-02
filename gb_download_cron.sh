@@ -33,6 +33,18 @@ cd "${FTOL_DIR}" || exit 1
 
 echo "=== gb_download cron start: $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
 
+# Hold: while this file exists, never start a run (e.g. while running this
+# pipeline by hand, or while the server is being worked on). Simpler than
+# commenting out the crontab line. Its text, if any, is the reason. Same
+# mechanism as main_pipeline_cron.sh (.main_pipeline_hold).
+HOLD_FILE="${GB_DOWNLOAD_HOLD_FILE:-${FTOL_DIR}/_targets/user/.gb_download_hold}"
+if [ -e "${HOLD_FILE}" ]; then
+  echo "gb_download: on hold (${HOLD_FILE}: $(head -c 200 "${HOLD_FILE}"))." \
+       "Remove that file to resume. Skipping this tick."
+  echo "=== gb_download cron end (exit 0, on hold): $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
+  exit 0
+fi
+
 progress="${STORE}/meta/progress"
 if [ -f "${progress}" ]; then
   age=$(( $(date +%s) - $(stat -c %Y "${progress}") ))
@@ -44,14 +56,26 @@ if [ -f "${progress}" ]; then
   fi
 fi
 
+# Image: the IMAGE_TAG pinned in run.sh (bumped by hand per release), so this
+# job runs on the same image as the main pipeline. Never :latest, which is
+# moved by hand and can lag behind (fernphy/ftol#50).
+image_tag=$(grep -oP '(?<=^IMAGE_TAG=)\S+' "${FTOL_DIR}/run.sh" | head -1)
+if [ -z "${image_tag}" ]; then
+  echo "gb_download: could not read IMAGE_TAG from run.sh. Skipping this tick."
+  echo "=== gb_download cron end (exit 1): $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
+  exit 1
+fi
+
+# The ftol.job label lets main_pipeline_cron.sh tell this job's containers
+# from a main pipeline run on the same image.
 docker_run() {
-  docker run --rm \
+  docker run --rm --label ftol.job=gb_download \
     -v "${FTOL_DIR}":/wd -w /wd \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -e TAR_PROJECT=gb_download \
     -v /mnt/jnitta/project_data/ftol_genbank_raw:/archive \
     -e GB_DL_ARCHIVE_DIR=/archive \
-    joelnitta/ftol:latest \
+    "${image_tag}" \
     Rscript -e "$1"
 }
 

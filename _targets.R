@@ -27,6 +27,28 @@ tar_option_set(
 )
 
 tar_plan(
+  # Unit tests ----
+  # testthat tests in tests/testthat. The target reruns when a test file or
+  # a function named in `fns` (or a function it calls) changes; add each
+  # newly tested function to `fns`. It always returns TRUE, so targets that
+  # depend on it (gate them with `{unit_tests; <command>}`) only wait for
+  # the tests: rerunning passing tests doesn't invalidate them, and a
+  # failing test stops them from running.
+  tar_files(
+    unit_test_files,
+    list.files("tests/testthat", "^test-.*[.]R$", full.names = TRUE)
+  ),
+  tar_target(
+    unit_tests,
+    run_unit_tests(
+      unit_test_files,
+      fns = list(
+        qc_plastome_cds = qc_plastome_cds,
+        drop_paralog_shadows = drop_paralog_shadows,
+        find_reciprocal_paralogs = find_reciprocal_paralogs
+      )
+    )
+  ),
   # Load data ----
   # PPG taxonomic database (https://github.com/pteridogroup/ppg)
   ppg_raw = load_ppg(ver = "2.1.0"),
@@ -443,31 +465,85 @@ tar_plan(
       load_sra_contigs(sra_plastid_contigs_file, target_plastome_accessions)
     )
   ),
-  # Extract target genes and spacers with superCRUNCH
+  # Extract coding genes with miniprot (protein-to-genome alignment), so
+  # that they are CDS only (no introns or flanking sequence) and in frame;
+  # superCRUNCH loci carried introns and flanks, which drove a spurious
+  # Cyatheales + Salviniales backbone (docs/cs_investigation_plan.md,
+  # docs/plastome_cds_plan.md). Reference proteins: annotated plastid CDS
+  # of the C-S exemplar set, built by the cs_investigation project.
+  tar_file(
+    ref_proteins_file,
+    path(data_raw, "ref_proteins", "plastid_ref_proteins.faa")
+  ),
+  # - batches of genomes (all contigs of an SRA run in the same batch)
+  tar_group_by(
+    plastome_fasta_batches,
+    mutate(
+      plastome_fasta,
+      batch = as.integer(factor(str_remove(accession, "_c[0-9]+$"))) %% 40
+    ),
+    batch
+  ),
+  tar_target(
+    plastome_cds_hits,
+    extract_cds_miniprot(
+      plastome_fasta_batches, ref_proteins_file, target_plastome_genes,
+      threads = 2
+    ),
+    pattern = map(plastome_fasta_batches)
+  ),
+  # - QC (paralog hits, frameshifts, internal stops, length), SRA contigs
+  #   collapsed to their run (waits for the unit tests of these functions)
+  plastome_cds_qc = {
+    unit_tests
+    qc_plastome_cds(plastome_cds_hits, ref_proteins_file, threads = 8)
+  },
+  tar_file(
+    plastome_cds_qc_file,
+    write_csv_tar(
+      plastome_cds_qc$qc, path(results_dir, "plastome_cds_qc.csv")
+    )
+  ),
+  # Spacers (used only in the Sanger matrix) still come from superCRUNCH
   tar_target(
     fern_plastome_loci_extract_res,
     extract_from_ref_blast(
-      query_seqtbl = mutate(plastome_fasta, gene = target_plastome_loci),
+      query_seqtbl = mutate(plastome_fasta, gene = target_spacers),
       ref_seqtbl = fern_ref_seqs,
-      target = target_plastome_loci,
+      target = target_spacers,
       blast_flavor = "dc-megablast",
       other_args = c("-m", "span", "--threads", "4")
     ),
-    pattern = map(target_plastome_loci)
+    pattern = map(target_spacers)
   ),
   # (collapse_sra_contigs() keeps the best hit per SRA run and locus)
-  plastome_genes_extracted = clean_extract_res(
-    fern_plastome_loci_extract_res, "dc-megablast"
-  ) %>%
-    collapse_sra_contigs(),
+  plastome_genes_extracted = bind_rows(
+    plastome_cds_qc$genes,
+    clean_extract_res(fern_plastome_loci_extract_res, "dc-megablast") %>%
+      collapse_sra_contigs()
+  ),
   # Check SRA runs: drop those whose sequences match another family than
   # their label, or with too few loci (GenBank accessions pass through)
   sra_plastome_misid = flag_sra_misidentified(
     plastome_genes_extracted, plastome_metadata_renamed,
     sanger_seqs_combined_filtered, ppgi_taxonomy
   ),
+  # ... and those that conflict with GenBank data of the same species, or
+  # look cross-contaminated by another genus in the same BioProject
+  sra_plastome_conflicts = check_sra_conflicts(
+    plastome_genes_extracted, plastome_metadata_renamed,
+    sanger_seqs_combined_filtered, sra_plastid_metadata, ppgi_taxonomy
+  ),
+  tar_file(
+    sra_plastome_conflicts_file,
+    write_csv_tar(
+      filter(sra_plastome_conflicts, flagged),
+      path(results_dir, "sra_runs_flagged.csv")
+    )
+  ),
   plastome_genes_raw = filter_sra_plastome_genes(
     plastome_genes_extracted, sra_plastome_misid,
+    sra_conflicts = sra_plastome_conflicts,
     min_loci = 20
   ),
   # Combine plastome metadata and sequences, filter to best accession per taxon
@@ -582,35 +658,52 @@ tar_plan(
     target_loci,
     type_select = "sanger"
   ),
-  plastome_alignment_tbl = concatenate_plastid_sanger(
-    plastid_genes_aligned_trimmed,
-    plastid_spacers_aligned_trimmed,
-    target_loci,
-    type_select = "plastome"
-  ),
   # - ape format
   sanger_alignment = concatenate_to_ape(sanger_alignment_tbl),
-  plastome_alignment = concatenate_to_ape(plastome_alignment_tbl),
+
+  # Plastome (backbone) matrix ----
+  # Codon-aligned CDS of the plastome species only (spacers are only used
+  # in the Sanger matrix), same species filter as the gene alignments
+  plastome_cds_unaligned = plastome_seqs_combined_filtered %>%
+    filter(str_detect(target, "-", negate = TRUE)) %>%
+    anti_join(species_to_remove_custom, by = "species"),
+  tar_group_by(
+    plastome_cds_unaligned_grouped,
+    plastome_cds_unaligned,
+    target
+  ),
+  tar_target(
+    plastome_cds_aligned,
+    align_codons_tbl(plastome_cds_unaligned_grouped, nt = 2),
+    pattern = map(plastome_cds_unaligned_grouped)
+  ),
+  plastome_codon_matrix = concat_codon_alignments(plastome_cds_aligned),
+  plastome_alignment = plastome_codon_matrix$nt,
+  # Partition scheme (gene x codon position groups and models), chosen by
+  # IQ-TREE (MFP+MERGE) on the C-S exemplar set; 3rd positions RY-coded
+  tar_file_read(
+    plastome_partition_scheme,
+    path(data_raw, "plastome_partition_scheme.csv"),
+    read_csv(!!.x, show_col_types = FALSE)
+  ),
+  tar_file(
+    plastome_tree_inputs,
+    write_plastome_tree_inputs(
+      plastome_codon_matrix, plastome_partition_scheme,
+      path(int_dir, "iqtree/plastome")
+    )
+  ),
 
   # Phylogenetic analysis ----
   # Backbone consensus tree
   tar_target(
     plastome_tree,
-    iqtree(
-      plastome_alignment,
-      m = "MFP", # test model followed by ML analysis
-      bb = 1000,
+    run_iqtree_files(
+      wd = path(int_dir, "iqtree/plastome"),
+      args = c("-p", "partitions.nex", "-B", "1000", "-seed", "20220123"),
+      prefix = "plastome",
       nt = 12, # run 12 cores in parallel
-      seed = 20220123,
-      redo = TRUE, echo = TRUE, wd = path(int_dir, "iqtree/plastome"),
-      other_args = c(
-        "-mset", "GTR", # only test GTR models
-        "-mrate", "E,I,G,I+G", # don't test free-rate models
-        "-t", "PARS"
-      ),
-      tree_path = path(
-        int_dir, "iqtree/plastome/plastome_alignment.phy.contree"
-      )
+      inputs = plastome_tree_inputs
     ),
     deployment = "main"
   ),
@@ -662,8 +755,9 @@ tar_plan(
   # - run 10 independent reps
   tar_target(
     sanger_ml_tree_rep,
-    iqtree(
+    iqtree_resume(
       sanger_alignment,
+      aln_name = "sanger_alignment.phy",
       m = "MFP", # run modelfinder and use best model
       other_args = c(
         "-mset", "GTR", # only test GTR family of models
@@ -674,10 +768,8 @@ tar_plan(
       bb = 1000,
       nt = 6, # run 6 cores in parallel for each replicate
       seed = iqtree_sanger_seeds,
-      # redo settings:
-      # - FALSE to re-start incomplete iqtree run on same data
-      # - TRUE when starting pipeline from new data
-      redo = FALSE,
+      # iqtree_resume() decides whether to resume from a checkpoint (same
+      # inputs and settings) or start over, so there is no `redo` setting
       wd = iqtree_sanger_dirs,
       tree_path = c(
         ml_tree = path(iqtree_sanger_dirs, "sanger_alignment.phy.treefile"),
@@ -934,9 +1026,8 @@ tar_plan(
   acc_table_wide = make_wide_acc_table(
     acc_table_long, sanger_accessions_selection
   ),
-  plastome_parts_table = make_parts_table(
-    plastome_alignment_tbl, plastome_alignment
-  ),
+  # (each locus starts at codon position 1)
+  plastome_parts_table = plastome_codon_matrix$parts,
   sanger_parts_table = make_parts_table(
     sanger_alignment_tbl, sanger_alignment
   ),

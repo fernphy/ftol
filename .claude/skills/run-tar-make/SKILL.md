@@ -165,17 +165,23 @@ is in place -- otherwise the days of tree search are thrown away.
 
 - **Why it works:** each `iqtree/sanger_N/` dir holds a `sanger_alignment.phy.
   ckp.gz` (~24 MB), rewritten every few minutes. The `sanger_ml_tree_rep`
-  target in `_targets.R` has `redo = FALSE` (committed), so no `--redo` is
-  passed and IQ-TREE logs `CHECKPOINT: Resuming analysis from ...ckp.gz`. With
-  `--redo` it would ignore the checkpoint and restart from scratch. Don't flip
-  it back to `TRUE`: that changes the target's code, so targets rebuilds it.
-  (IQ-TREE normally deletes the `.ckp.gz` when a replicate finishes, so a
-  finished run doesn't poison the next one. After an *aborted* run on old data
-  that you don't want to resume, delete the stale `*.ckp.gz` files first.)
+  target calls `iqtree_resume()` (`R/functions.R`), which decides by itself
+  (since 2026-12-01; there is no `redo` setting in `_targets.R` any more,
+  because changing it changed the target's code and so rebuilt it). It writes
+  a fingerprint of the run (MD5 of the alignment and constraint tree, plus the
+  IQ-TREE settings except threads) to `sanger_alignment.phy.fingerprint`, then:
+  same fingerprint + unfinished run with a checkpoint -> resume (IQ-TREE logs
+  `CHECKPOINT: Resuming analysis from ...ckp.gz`); same fingerprint + finished
+  run -> read the trees, no IQ-TREE; anything else (new data, or a finished
+  checkpoint from old data, which IQ-TREE refuses to resume) -> `--redo`.
+  So a pause/resume needs no code edits, and new data never resumes an old
+  checkpoint. Don't edit `iqtree()` itself for this: `mpcheck_tree` depends on
+  it (via `build_tree_from_alignment_df()`), and through it `plastome_tree`.
 - **Pause:**
-  1. Comment out the `main_pipeline_cron.sh` line in the crontab (prefix it
-     `#PAUSED# `, keep a copy of `crontab -l`). Otherwise the 03:00 tick
-     relaunches the pipeline as soon as `_targets/meta/progress` is >1 h old.
+  1. Put cron on hold: `echo "<reason>" > _targets/user/.main_pipeline_hold`
+     (`main_pipeline_cron.sh` skips every tick while it exists). Otherwise
+     the 03:00 tick relaunches the pipeline as soon as
+     `_targets/meta/progress` is >1 h old. No crontab edit needed.
   2. Back up the checkpoints (`cp -p` each `sanger_N/*.ckp.gz` to a dir
      outside the repo, ~230 MB), in case one is half-written at kill time.
   3. Find the container (`docker ps`; `docker top <id> | grep -c iqtree2`
@@ -195,8 +201,8 @@ is in place -- otherwise the days of tree search are thrown away.
      continues from the old count instead of starting at 1. The
      `Command-line differs from checkpoint` warnings are expected (the
      checkpoint stored the old `--redo` command line) and harmless.
-  4. **Leave the cron line commented out until the run has finished.**
-     Re-enabling it mid-run once launched a duplicate pipeline at 03:00 (the
+  4. **Leave the hold file in place until the run has finished.**
+     Re-enabling cron mid-run once launched a duplicate pipeline at 03:00 (the
      old progress-file guard goes quiet for hours during the IQ-TREE phase),
      two runs then shared one set of checkpoints. The script now also skips
      when a container from the `run.sh` image is running, but treat that as a
@@ -222,12 +228,14 @@ a different invocation). Docker is for these image-bound scripts only; everythin
 them (`release.R`, the sibling-repo scripts, `git push`, `gh`) runs on the host.
 
 ```bash
+# Same image as the pipeline run (never :latest, which can lag behind)
+IMAGE=$(grep -oP '(?<=^IMAGE_TAG=)\S+' run.sh)
 docker run --rm \
   -e HOST_UID=$(id -u) -e HOST_GID=$(id -g) \
   -v /home/jnitta/ftol:/wd -w /wd \
   -v /home/jnitta/.gitconfig:/etc/gitconfig_persisted:ro \
   -e GIT_CONFIG_GLOBAL=/etc/gitconfig_persisted \
-  joelnitta/ftol:latest \
+  $IMAGE \
   Rscript -e "source('R/publish_figshare.R'); source('R/snapshot_ftol_data.R')"
 
 # The container can't push (the image has no `gh`, and no credentials are

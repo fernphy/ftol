@@ -11,8 +11,9 @@
 #
 # Usage (from the repo root; needs the pipeline's R packages, i.e. Docker on
 # the bare host, or the dev container's shell):
+#   IMAGE=$(grep -oP '(?<=^IMAGE_TAG=)\S+' run.sh)  # the pipeline's image
 #   docker run --rm -e HOST_UID=$(id -u) -e HOST_GID=$(id -g) \
-#     -v $PWD:/wd:ro -w /wd joelnitta/ftol:latest \
+#     -v $PWD:/wd:ro -w /wd $IMAGE \
 #     Rscript .claude/skills/ppg-taxonomy-update/check_ppg.R 2.0.0
 # (The plastome/sanger stages need ncbi_names_query and the plastome metadata
 # targets, so run it after a pipeline run has got that far, e.g. after a

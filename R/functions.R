@@ -142,7 +142,9 @@ load_ppg <- function(ver = "0.0.0.9001") {
 #' @return A `taxlist` object containing accepted taxa at genus and higher
 #'   levels.
 dwc_to_tl <- function(ppg_full) {
-  require(taxlist)
+  # Load, don't attach: an attached taxlist stays on the (reused) crew
+  # worker, and conflicted then errors on `levels<-` in later targets
+  loadNamespace("taxlist")
 
   # Specify all higher taxonomic levels
   higher_tax_levels_all <- c(
@@ -217,13 +219,14 @@ dwc_to_tl <- function(ppg_full) {
 #' - Columns correspond to higher taxonomic ranks present in the input.
 #' - Taxon names are used instead of internal IDs.
 taxlist_to_df <- function(ppg_tl) {
-  require(taxlist)
+  # Load, don't attach (see dwc_to_tl()), so use taxlist's own levels()
+  loadNamespace("taxlist")
 
-  higher_tax_levels_used <- levels(ppg_tl)
+  higher_tax_levels_used <- taxlist::levels(ppg_tl)
 
   # Convert to dataframe, but taxa are listed as ID nums not names
   ppg_df_raw <- ppg_tl |>
-    indented_list(print = FALSE) |>
+    taxlist::indented_list(print = FALSE) |>
     rownames_to_column("tl_id") |>
     as_tibble() |>
     select(
@@ -2576,6 +2579,30 @@ modify_ppg <- function(ppg_raw) {
           "wfo-1200104278"  # Polypodium taeniatum var. palmatum (Blume) C.Chr.
         ),
         "wfo-1000090898", # Selliguea palmata
+        acceptedNameUsageID
+      )
+    ) |>
+    # Alsophila gigantea Wall. ex Hook. is accepted in PPG v2.1.0, but it is
+    # the basionym of the accepted Gymnosphaera gigantea (Wall. ex Hook.)
+    # S.Y.Dong (Phytotaxa 400(2): 87, 2019), so the taxon is accepted twice.
+    # NCBI uses the Alsophila name, so its data (incl. plastome MH603068,
+    # which is nested in Gymnosphaera) resolved to Alsophila. Sink it into
+    # G. gigantea, and move its synonym Alsophila umbrosa Wall. ex Ridl.
+    # along with it. Drop both steps once PPG has the change.
+    # https://github.com/pteridogroup/ppg/issues/173
+    dwctaxon::dct_modify_row(
+      taxonID = "wfo-0001115245", # Alsophila gigantea Wall. ex Hook.
+      taxonomicStatus = "synonym",
+      acceptedNameUsageID = "wfo-1200009156", # Gymnosphaera gigantea
+      stamp_modified = FALSE
+    ) |>
+    dplyr::mutate(
+      parentNameUsageID = dplyr::if_else(
+        taxonID == "wfo-0001115245", NA_character_, parentNameUsageID
+      ),
+      acceptedNameUsageID = dplyr::if_else(
+        taxonID == "wfo-0000139773", # Alsophila umbrosa Wall. ex Ridl.
+        "wfo-1200009156",
         acceptedNameUsageID
       )
     )
@@ -9291,6 +9318,107 @@ iqtree <- function(
   return(res)
 }
 
+#' Run IQ-TREE, resuming or restarting from a checkpoint as appropriate
+#'
+#' Wrapper around iqtree() for long runs (the Sanger ML replicates) that
+#' decides by itself whether to resume, instead of a `redo` setting in
+#' _targets.R (changing that would change the target's command and so rebuild
+#' it). Before starting, it writes a fingerprint of the run (MD5 of the
+#' alignment, of any constraint/partition file, and the IQ-TREE settings except
+#' the number of threads) to `<alignment>.fingerprint` in `wd`. Then:
+#'
+#' - same fingerprint, finished run (log says "Analysis results written to"
+#'   and all `tree_path` files exist): read the trees and return them, without
+#'   running IQ-TREE (same inputs and seed give the same result);
+#' - same fingerprint, unfinished run with a checkpoint: resume from it;
+#' - otherwise (no checkpoint, or a checkpoint from other inputs or settings):
+#'   start from scratch with `--redo`.
+#'
+#' @param alignment DNA alignment (DNAbin matrix).
+#' @param wd Working directory for this run.
+#' @param aln_name File name for the alignment in `wd`; IQ-TREE output files
+#'   are named after it.
+#' @param tree_path Paths of the tree files to read (named vector), as in
+#'   iqtree().
+#' @param nt Number of threads (not part of the fingerprint).
+#' @param g Optional constraint tree file.
+#' @param spp Optional partition file.
+#' @param ... Other arguments passed to iqtree() (e.g. `m`, `bb`, `seed`,
+#'   `other_args`). Do not pass `redo`.
+#'
+#' @return Tree or named list of trees, as iqtree().
+iqtree_resume <- function(
+  alignment,
+  wd,
+  aln_name = "alignment.phy",
+  tree_path = NULL,
+  nt = NULL,
+  g = NULL,
+  spp = NULL,
+  ...
+) {
+  dots <- list(...)
+  assertthat::assert_that(
+    is.null(dots$redo),
+    msg = "iqtree_resume() decides `redo` itself; don't pass it"
+  )
+  fs::dir_create(wd, recurse = TRUE)
+  aln_path <- fs::path(wd, aln_name)
+  phangorn::write.phyDat(alignment, aln_path, format = "phylip")
+  if (is.null(tree_path)) {
+    tree_path <- fs::path(wd, paste0(aln_name, ".treefile"))
+  }
+
+  # Fingerprint: input file contents plus settings (not threads or paths)
+  md5 <- function(f) if (is.null(f)) NA else unname(tools::md5sum(f))
+  # Constraint/partition files passed in other_args are hashed by content
+  other_args <- dots$other_args
+  arg_files <- other_args[!is.na(other_args) & fs::file_exists(other_args)]
+  fingerprint <- digest::digest(list(
+    aln = md5(aln_path), g = md5(g), spp = md5(spp),
+    arg_files = unname(tools::md5sum(arg_files)),
+    settings = dots[setdiff(names(dots), c("other_args", "depends", "echo"))],
+    other_args = other_args[!other_args %in% arg_files]
+  ))
+  fp_file <- fs::path(wd, paste0(aln_name, ".fingerprint"))
+  ckp_file <- fs::path(wd, paste0(aln_name, ".ckp.gz"))
+  log_file <- fs::path(wd, paste0(aln_name, ".log"))
+  same_run <- fs::file_exists(fp_file) &&
+    identical(readLines(fp_file, warn = FALSE), fingerprint)
+
+  log_done <- fs::file_exists(log_file) &&
+    any(grepl(
+      "Analysis results written to", readLines(log_file, warn = FALSE),
+      fixed = TRUE
+    ))
+
+  if (same_run && log_done && all(fs::file_exists(tree_path))) {
+    message("iqtree_resume(): finished run found in ", wd, "; reading trees")
+    trees <- lapply(tree_path, ape::read.tree)
+    return(if (length(trees) == 1) trees[[1]] else trees)
+  }
+
+  # (a finished checkpoint can't be resumed: IQ-TREE then needs --redo)
+  redo <- !(same_run && fs::file_exists(ckp_file) && !log_done)
+  message(
+    "iqtree_resume(): ",
+    if (redo) "starting from scratch" else "resuming from checkpoint",
+    " in ", wd
+  )
+  # Remove a finished log from earlier inputs first, so that an interruption
+  # before IQ-TREE rewrites it can't be mistaken for a finished run
+  if (redo && fs::file_exists(log_file)) fs::file_delete(log_file)
+  writeLines(fingerprint, fp_file)
+
+  do.call(iqtree, c(
+    list(
+      aln_path = aln_path, wd = wd, tree_path = tree_path, nt = nt,
+      g = g, spp = spp, redo = redo
+    ),
+    dots
+  ))
+}
+
 #' Infer a phylogenetic tree using FastTree
 #'
 #' Required FastTree to be installed and on user's PATH.
@@ -9756,6 +9884,11 @@ make_taxa_exclude_tbl <- function() {
       "Abrodictyum",
       # "Adiantopsis",
       "Amauropelta",
+      # Amblovenatum_tildeniae (SRA plastome SRR18145574, no GenBank data to
+      # check it against) places among Christella/Abacopteris; Thelypteridaceae
+      # segregate genera (from nuclear capture data) are often non-monophyletic
+      # in FTOL, so leave it to the ML tree
+      "Amblovenatum",
       # fast-tree artifact: Danaea_cuspidopsis (3 loci, 1 v. short) falls in
       # Angiopteris in the fast tree but sits correctly in Danaea in the full ML
       # tree; low rates of molecular evolution in Marattiaceae
@@ -9783,7 +9916,10 @@ make_taxa_exclude_tbl <- function() {
       # see Angiopteris
       "Danaea",
       # "Dasygrammitis",
-      # "Dicksonia",
+      # fast-tree artifact (GenBank 274 v1.10.1): Lophosoria_quadripinnata (rbcL
+      # + matK only; matK 100% identical to L. quesadae, so the ID is right)
+      # nests in Dicksonia; same tips as the previous release
+      "Dicksonia",
       # "Didymoglossum",
       "Dipteris",
       # "Diplazium",
@@ -9804,11 +9940,29 @@ make_taxa_exclude_tbl <- function() {
       # https://github.com/fernphy/ftol/issues/34
       "Lellingeria",
       "Leptochilus",
+      # see Dicksonia
+      "Lophosoria",
       # "Leucotrichum",
       # "Lomariocycas",
       # "Lytoneuron",
       # "Metathelypteris",
       # "Meniscium",
+      # fast-tree artifact: Mineirella_venusta (atpA + rbcL only; both 98.9%
+      # identical to M. goyazensis, its nearest match) nests in
+      # Choristosoria/Brasiliopteris; same tips as the previous release
+      "Mineirella",
+      # x Christelliopsis_palmeri (intergeneric hybrid; SRA plastome
+      # SRR18497013) is sister to Menisciopsis_boydiae in the plastome tree
+      # (UFBoot 79), and Plesioneuron_subglabrum (SRA plastome SRR18496926,
+      # no GenBank data to check it against) groups with M. rubida +
+      # M. rubrinervis (UFBoot 50). In the plastome tree Chingia also splits
+      # Menisciopsis, at UFBoot 48. In the nuclear tree of Fawcett et al. 2021
+      # (doi:10.1600/036364421X16370109698650) Menisciopsis is monophyletic,
+      # C. x palmeri falls in Christella (so a Menisciopsis plastid fits a
+      # hybrid) and P. subglabrum is sister to P. archboldiae. Its short SRA
+      # CDS (32 genes, 114-558 bp) best-match ten different genera, so it is
+      # probably chimeric. Leave for the ML tree
+      "Menisciopsis",
       "Mesophlebion",
       # Terpsichore pacifica / T. vascoana are nom. inval. (no genus
       # combination published) but their accessions place correctly here.
@@ -9820,7 +9974,15 @@ make_taxa_exclude_tbl <- function() {
       # "Ormopteris",
       # "Phanerophlebia",
       # "Pneumatopteris",
+      # Polypodium_diplotrichum / P._conterminans (SRA plastomes SRR19363719,
+      # SRR19363720; P. conterminans agrees with its GenBank rbcL) nest in
+      # Pecluma: a known Pecluma/Polypodium taxonomic issue, not a mis-ID
+      "Pecluma",
       "Pellaeopsis",
+      # P. humbertii / P. auctipinna (SRA plastomes SRR18496917, SRR18496921
+      # from PRJNA646399; no GenBank data) fall outside the genus; see
+      # Amblovenatum
+      "Pneumatopteris",
       # see Arachniodes
       "Polybotryoideae",
       # "Polybotrya",
@@ -11408,6 +11570,39 @@ write_tree_tar <- function(phy, file, ...) {
   file
 }
 
+#' Run the pipeline's unit tests
+#'
+#' Runs the testthat tests in the directory of `test_files`, in an
+#' environment holding `fns` (the functions being tested). Used by the
+#' unit_tests target, which names the tested functions in its command so
+#' that targets reruns it when one of them changes.
+#'
+#' @param test_files Paths to the test files (all in one directory).
+#' @param fns Named list of the functions under test.
+#'
+#' @return TRUE, always the same value, so that targets downstream of the
+#'   unit_tests target are not invalidated when the tests rerun and pass.
+#'   Errors if any test fails. The per-test summary is printed.
+#'
+run_unit_tests <- function(test_files, fns) {
+  test_dir <- unique(dirname(test_files))
+  assertthat::assert_that(
+    length(test_dir) == 1, msg = "All test files must be in one directory"
+  )
+  env <- new.env(parent = globalenv())
+  list2env(fns, envir = env)
+  res <- testthat::test_dir(
+    test_dir, env = env, reporter = "summary", stop_on_failure = TRUE,
+    load_package = "none"
+  )
+  print(
+    tibble::as_tibble(as.data.frame(res)) %>%
+      select(file, test, nb, failed, skipped, error, warning),
+    n = Inf
+  )
+  TRUE
+}
+
 # Write CSV and return path
 write_csv_tar <- function(x, file, ...) {
   readr::write_csv(x = x, file = file, ...)
@@ -11910,6 +12105,974 @@ flag_sra_misidentified <- function(plastome_genes, plastome_metadata_renamed,
     mutate(flagged = n_loci_flagged >= n_loci_checked / 2)
 }
 
+#' BLAST query sequences against a reference set (helper)
+#'
+#' @param query,ref DNAbin lists with unique names
+#' @param wd Working directory
+#' @param max_targets -max_target_seqs
+#' @return Tibble: qseqid, sseqid, pident (fraction), length, bitscore
+#'   (best HSP per query-subject pair)
+blast_dnabin <- function(query, ref, wd, max_targets = 10) {
+  ref_fa <- tempfile("ref_", wd, ".fa")
+  query_fa <- tempfile("query_", wd, ".fa")
+  db <- tempfile("db_", wd)
+  ape::write.FASTA(ape::del.gaps(ref), ref_fa)
+  ape::write.FASTA(ape::del.gaps(query), query_fa)
+  processx::run(
+    "makeblastdb", c("-in", ref_fa, "-dbtype", "nucl", "-out", db)
+  )
+  out <- processx::run(
+    "blastn",
+    c("-query", query_fa, "-db", db,
+      "-outfmt", "6 qseqid sseqid pident length bitscore",
+      "-max_target_seqs", max_targets, "-max_hsps", "1",
+      "-evalue", "1e-20")
+  )$stdout
+  empty <- tibble::tibble(
+    qseqid = character(), sseqid = character(), pident = double(),
+    length = integer(), bitscore = double()
+  )
+  if (!nzchar(out)) return(empty)
+  readr::read_tsv(
+    I(out), col_names = names(empty), col_types = "ccdid"
+  ) %>%
+    mutate(pident = pident / 100)
+}
+
+#' Check SRA runs against GenBank data of the same species, and for
+#' cross-contamination
+#'
+#' Two checks, both on PPG-resolved names (genus = the genus of the PPG
+#' accepted name):
+#'
+#' 1. **Conflict with GenBank.** Each SRA run's loci in `loci` are BLASTed
+#'    against the GenBank Sanger sequences of the same species. A run
+#'    conflicts when the median identity over loci (best hit per locus,
+#'    overlap >= `min_overlap`) is below `min_identity`. A conflict alone
+#'    can't say which side is wrong, so the evidence is recorded: whether
+#'    the SRA sequence's and the GenBank sequences' top 3 hits among other
+#'    species are in their own genus (genus test), and how many publications
+#'    the GenBank sequences come from.
+#' 2. **Contamination.** Each SRA run's loci are BLASTed against all other
+#'    plastome samples. A run is contaminated when, for at least
+#'    `contam_min_loci` loci and at least `contam_min_frac` of the loci with
+#'    a hit, the top hit is the same sample of another genus from the same
+#'    BioProject at identity >= `contam_identity` (e.g. off-target reads
+#'    from another sample in a capture pool). Another genus, because
+#'    species of one genus can share nearly identical plastomes.
+#'
+#' Runs that conflict or are contaminated are flagged. A conflict where the
+#' genus test points to the GenBank sequences is still flagged (the
+#' species keeps its GenBank data, as before SRA data were used), with
+#' verdict "GenBank possibly wrong" for review.
+#'
+#' @param plastome_genes Output of collapse_sra_contigs()
+#' @param plastome_metadata_renamed Plastome metadata with resolved species
+#' @param sanger_seqs Sanger sequences (sanger_seqs_combined_filtered)
+#' @param sra_plastid_metadata SRA run metadata (for BioProject)
+#' @param ppgi_taxonomy Genus-level and higher taxonomy
+#' @param loci Loci to compare with GenBank Sanger data
+#' @param min_identity,min_overlap,contam_identity,contam_min_loci,
+#'   contam_min_frac Thresholds, see above
+#' @return Tibble, one row per SRA run, with the evidence, `verdict` and
+#'   `flagged`
+check_sra_conflicts <- function(plastome_genes, plastome_metadata_renamed,
+                                sanger_seqs, sra_plastid_metadata,
+                                ppgi_taxonomy,
+                                loci = c("rbcL", "matK", "atpA", "atpB",
+                                         "rps4"),
+                                min_identity = 0.98, min_overlap = 200,
+                                contam_identity = 0.995,
+                                contam_min_loci = 5,
+                                contam_min_frac = 0.5) {
+  wd <- tempfile("sra_conflicts_")
+  fs::dir_create(wd)
+  on.exit(fs::dir_delete(wd), add = TRUE)
+
+  ppg_genera <- unique(ppgi_taxonomy$genus)
+  genus_of <- function(species) {
+    g <- stringr::str_remove(species, "_.*")
+    if_else(g %in% ppg_genera, g, NA_character_)
+  }
+  samples <- plastome_genes %>%
+    distinct(accession) %>%
+    inner_join(
+      select(plastome_metadata_renamed, accession, species),
+      by = "accession"
+    ) %>%
+    left_join(
+      select(sra_plastid_metadata, accession = Run, bioproject = BioProject),
+      by = "accession"
+    ) %>%
+    mutate(genus = genus_of(species))
+  sra <- filter(samples, is_sra_run(accession))
+  sanger <- mutate(sanger_seqs, genus = genus_of(species))
+  # Label sequences by row, so names are unique
+  name_seqs <- function(seq, labels) {
+    dna <- do.call(c, unname(seq))
+    names(dna) <- labels
+    dna
+  }
+
+  # 1. Conflict with GenBank data of the same species ----
+  sra_genes <- plastome_genes %>%
+    filter(accession %in% sra$accession, target %in% loci) %>%
+    left_join(select(sra, accession, species, genus), by = "accession")
+  # Top 3 hits among other species: in the query's own genus?
+  in_genus_test <- function(query_seq, query_labels, query_species,
+                            query_genus, ref) {
+    hits <- blast_dnabin(
+      name_seqs(query_seq, query_labels),
+      name_seqs(ref$seq, as.character(seq_len(nrow(ref)))),
+      wd, max_targets = 100
+    ) %>%
+      mutate(s_species = ref$species[as.integer(sseqid)],
+             s_genus = ref$genus[as.integer(sseqid)])
+    tibble(qseqid = query_labels, q_species = query_species,
+           q_genus = query_genus) %>%
+      left_join(hits, by = "qseqid", relationship = "one-to-many") %>%
+      filter(is.na(s_species) | s_species != q_species) %>%
+      group_by(qseqid, q_genus) %>%
+      arrange(desc(bitscore), .by_group = TRUE) %>%
+      slice_head(n = 3) %>%
+      summarize(
+        in_genus = !is.na(first(q_genus)) &
+          mean(s_genus == first(q_genus), na.rm = TRUE) >= 0.5,
+        .groups = "drop"
+      )
+  }
+  per_locus <- map_df(intersect(loci, unique(sra_genes$target)), function(l) {
+    q <- filter(sra_genes, target == l)
+    ref <- filter(sanger, target == l, species %in% q$species)
+    if (nrow(q) == 0 || nrow(ref) == 0) return(NULL)
+    blast_dnabin(
+      name_seqs(q$seq, q$accession),
+      name_seqs(ref$seq, as.character(seq_len(nrow(ref)))),
+      wd, max_targets = 5000
+    ) %>%
+      mutate(
+        s_species = ref$species[as.integer(sseqid)],
+        s_accession = ref$accession[as.integer(sseqid)]
+      ) %>%
+      left_join(select(q, qseqid = accession, species), by = "qseqid") %>%
+      filter(s_species == species, length >= min_overlap) %>%
+      group_by(accession = qseqid) %>%
+      slice_max(bitscore, n = 1, with_ties = FALSE) %>%
+      ungroup() %>%
+      transmute(accession, target = l, identity = pident)
+  })
+  id_summary <- per_locus %>%
+    group_by(accession) %>%
+    summarize(
+      n_loci_compared = n(),
+      median_identity = median(identity),
+      loci_identity = paste(
+        sprintf("%s %.3f", target, identity), collapse = "; "
+      ),
+      .groups = "drop"
+    ) %>%
+    mutate(conflict = median_identity < min_identity)
+
+  # Genus tests, only for conflicting runs, on their lowest-identity locus
+  conflicts <- per_locus %>%
+    filter(accession %in% id_summary$accession[id_summary$conflict]) %>%
+    group_by(accession) %>%
+    slice_min(identity, n = 1, with_ties = FALSE) %>%
+    ungroup() %>%
+    left_join(select(sra, accession, species, genus), by = "accession")
+  genus_tests <- map_df(unique(conflicts$target), function(l) {
+    cl <- filter(conflicts, target == l)
+    ref <- filter(sanger, target == l)
+    q_sra <- filter(sra_genes, target == l, accession %in% cl$accession) %>%
+      mutate(label = paste0("sra|", accession))
+    q_gb <- filter(ref, species %in% cl$species) %>%
+      mutate(label = paste0("gb|", row_number()))
+    tests <- in_genus_test(
+      c(q_sra$seq, q_gb$seq), c(q_sra$label, q_gb$label),
+      c(q_sra$species, q_gb$species), c(q_sra$genus, q_gb$genus), ref
+    )
+    gb <- q_gb %>%
+      select(label, species, publication) %>%
+      left_join(select(tests, label = qseqid, in_genus), by = "label") %>%
+      group_by(species) %>%
+      summarize(
+        gb_in_genus = mean(coalesce(in_genus, FALSE)),
+        n_gb_seqs = n(),
+        n_gb_pubs = n_distinct(publication),
+        .groups = "drop"
+      )
+    cl %>%
+      select(accession, species) %>%
+      left_join(
+        select(tests, qseqid, sra_in_genus = in_genus) %>%
+          mutate(accession = stringr::str_remove(qseqid, "^sra\\|")) %>%
+          select(-qseqid),
+        by = "accession"
+      ) %>%
+      left_join(gb, by = "species") %>%
+      mutate(
+        genus_test_locus = l,
+        sra_in_genus = coalesce(sra_in_genus, FALSE)
+      ) %>%
+      select(-species)
+  })
+
+  # 2. Contamination from another genus in the same BioProject ----
+  all_genes <- plastome_genes %>%
+    filter(accession %in% samples$accession)
+  top_hits <- map_df(unique(all_genes$target), function(l) {
+    ref <- filter(all_genes, target == l)
+    q <- filter(ref, accession %in% sra$accession)
+    if (nrow(q) == 0 || nrow(ref) < 2) return(NULL)
+    blast_dnabin(
+      name_seqs(q$seq, q$accession), name_seqs(ref$seq, ref$accession),
+      wd, max_targets = 10
+    ) %>%
+      filter(qseqid != sseqid) %>%
+      group_by(qseqid) %>%
+      slice_max(bitscore, n = 1, with_ties = FALSE) %>%
+      ungroup() %>%
+      mutate(target = l)
+  })
+  contam <- top_hits %>%
+    left_join(
+      select(samples, qseqid = accession, q_genus = genus,
+             q_bioproject = bioproject),
+      by = "qseqid"
+    ) %>%
+    left_join(
+      select(samples, sseqid = accession, s_species = species,
+             s_genus = genus, s_bioproject = bioproject),
+      by = "sseqid"
+    ) %>%
+    group_by(accession = qseqid) %>%
+    mutate(n_loci_hit = n()) %>%
+    filter(
+      pident >= contam_identity, !is.na(q_genus), !is.na(s_genus),
+      q_genus != s_genus, !is.na(q_bioproject), q_bioproject == s_bioproject
+    ) %>%
+    count(accession, n_loci_hit, partner = sseqid, partner_species = s_species,
+          name = "contam_n_loci") %>%
+    slice_max(contam_n_loci, n = 1, with_ties = FALSE) %>%
+    ungroup() %>%
+    mutate(
+      contam_pattern = contam_n_loci >= contam_min_loci &
+        contam_n_loci >= contam_min_frac * n_loci_hit
+    )
+
+  sra %>%
+    select(accession, species, bioproject) %>%
+    left_join(id_summary, by = "accession") %>%
+    left_join(genus_tests, by = "accession") %>%
+    left_join(contam, by = "accession") %>%
+    mutate(
+      conflict = coalesce(conflict, FALSE),
+      # Contamination makes two samples look alike; the one that agrees with
+      # GenBank data of its own species is the genuine one
+      contaminated = coalesce(contam_pattern, FALSE) &
+        !coalesce(median_identity >= min_identity, FALSE),
+      verdict = case_when(
+        contaminated ~ paste0(
+          "contamination: matches ", partner_species, " (", partner,
+          ", same BioProject)"
+        ),
+        conflict & !sra_in_genus & gb_in_genus > 0.5 ~
+          "SRA wrong (genus test)",
+        conflict & sra_in_genus & gb_in_genus < 0.5 ~
+          "GenBank possibly wrong (review)",
+        conflict & n_gb_pubs >= 2 ~ "SRA wrong (GenBank studies agree)",
+        conflict ~ "undecided",
+        TRUE ~ "ok"
+      ),
+      flagged = verdict != "ok"
+    ) %>%
+    arrange(desc(flagged), median_identity)
+}
+
+# CDS extraction with miniprot ----
+
+#' Translate plastid CDS into reference proteins for miniprot
+#'
+#' Uses the bacterial/plastid genetic code (11). The terminal stop is dropped
+#' and internal stops (from RNA editing) become X.
+#'
+#' @param cds Character vector of CDS (in frame, starting at the first
+#'   codon).
+#'
+#' @return Character vector of protein sequences.
+#'
+translate_plastid_cds <- function(cds) {
+  code <- Biostrings::getGeneticCode("11")
+  dna <- Biostrings::DNAStringSet(substr(cds, 1, 3 * (nchar(cds) %/% 3)))
+  aa <- as.character(suppressWarnings(
+    Biostrings::translate(dna, genetic.code = code, if.fuzzy.codon = "X")
+  ))
+  gsub("\\*", "X", sub("\\*$", "", aa))
+}
+
+#' Write reference proteins for miniprot
+#'
+#' @param ref_cds Tibble with columns accession, target (gene) and cds.
+#' @param path FASTA file to write; headers are "<gene>|<accession>".
+#'
+#' @return path
+#'
+write_ref_proteins <- function(ref_cds, path) {
+  fs::dir_create(fs::path_dir(path))
+  prot <- translate_plastid_cds(ref_cds$cds)
+  writeLines(
+    paste0(">", ref_cds$target, "|", ref_cds$accession, "\n", prot), path
+  )
+  path
+}
+
+#' Run miniprot on a set of genome sequences
+#'
+#' @param genomes Named character vector of genome (or contig) sequences.
+#' @param ref_proteins Path to the reference protein FASTA
+#'   (write_ref_proteins()).
+#' @param other_args Other miniprot arguments (e.g. c("-F", "10")).
+#' @param threads Number of threads.
+#' @param miniprot Path to the miniprot executable.
+#'
+#' @return Character vector of the GFF output lines (with ##PAF lines).
+#'
+run_miniprot <- function(genomes, ref_proteins, other_args = NULL,
+                         threads = 1,
+                         miniprot = "/env/cs/bin/miniprot") {
+  tmp <- tempfile(fileext = ".fa")
+  on.exit(unlink(tmp))
+  writeLines(paste0(">", names(genomes), "\n", genomes), tmp)
+  res <- processx::run(
+    miniprot,
+    c("-t", threads, "--gff", other_args, tmp, ref_proteins),
+    error_on_status = TRUE
+  )
+  strsplit(res$stdout, "\n")[[1]]
+}
+
+#' Parse miniprot GFF output into the best alignment per contig and gene
+#'
+#' @param gff Lines from run_miniprot().
+#' @param genomes The genome sequences given to run_miniprot().
+#'
+#' @return Tibble with one row per contig and gene (the alignment with the
+#'   highest score; ties: highest identity): contig, target (gene), ref
+#'   (reference protein), score, identity, positive, q_len, q_cov
+#'   (fraction of the reference aligned), n_fs (frameshifts), n_stop
+#'   (in-frame stops), and cds (the spliced CDS nucleotide sequence, on the
+#'   coding strand).
+#'
+parse_miniprot_gff <- function(gff, genomes) {
+  paf <- grep("^##PAF\t", gff)
+  if (length(paf) == 0) {
+    return(tibble(
+      contig = character(), target = character(), ref = character(),
+      score = numeric(), identity = numeric(), positive = numeric(),
+      q_len = integer(), q_cov = numeric(), n_fs = integer(),
+      n_stop = integer(), cds = character()
+    ))
+  }
+  rows <- strsplit(gff[!startsWith(gff, "#") & gff != ""], "\t")
+  feat <- tibble(
+    contig = purrr::map_chr(rows, 1),
+    type = purrr::map_chr(rows, 3),
+    start = as.integer(purrr::map_chr(rows, 4)),
+    end = as.integer(purrr::map_chr(rows, 5)),
+    strand = purrr::map_chr(rows, 7),
+    attr = purrr::map_chr(rows, 9)
+  ) %>%
+    mutate(
+      id = dplyr::if_else(
+        type == "mRNA",
+        stringr::str_match(attr, "ID=([^;]+)")[, 2],
+        stringr::str_match(attr, "Parent=([^;]+)")[, 2]
+      )
+    )
+  # Each ##PAF line precedes its mRNA; take the stats from it
+  p <- strsplit(sub("^##PAF\t", "", gff[paf]), "\t")
+  tag <- function(x, t) {
+    v <- grep(paste0("^", t, ":"), x, value = TRUE)
+    if (length(v) == 0) NA_real_ else as.numeric(sub("^[^:]+:[^:]+:", "", v))
+  }
+  mrna <- filter(feat, type == "mRNA")
+  stopifnot(length(p) == nrow(mrna))
+  aln <- tibble(
+    id = mrna$id,
+    contig = mrna$contig,
+    strand = mrna$strand,
+    ref = purrr::map_chr(p, 1),
+    q_len = as.integer(purrr::map_chr(p, 2)),
+    q_start = as.integer(purrr::map_chr(p, 3)),
+    q_end = as.integer(purrr::map_chr(p, 4)),
+    score = purrr::map_dbl(p, tag, "AS"),
+    n_fs = as.integer(purrr::map_dbl(p, tag, "fs")),
+    n_stop = as.integer(purrr::map_dbl(p, tag, "st")),
+    identity = as.numeric(
+      stringr::str_match(mrna$attr, "Identity=([0-9.]+)")[, 2]
+    ),
+    positive = as.numeric(
+      stringr::str_match(mrna$attr, "Positive=([0-9.]+)")[, 2]
+    )
+  ) %>%
+    mutate(
+      target = sub("\\|.*", "", ref),
+      q_cov = (q_end - q_start) / q_len
+    )
+  # Splice the CDS only for the best hit per contig and gene
+  aln <- aln %>%
+    arrange(desc(score), desc(identity)) %>%
+    distinct(contig, target, .keep_all = TRUE)
+  cds_feat <- filter(feat, type == "CDS", id %in% aln$id)
+  seq_of <- split(cds_feat, cds_feat$id)
+  aln$cds <- purrr::map_chr(aln$id, function(i) {
+    f <- seq_of[[i]]
+    g <- genomes[[f$contig[1]]]
+    if (f$strand[1] == "-") {
+      f <- arrange(f, desc(start))
+      s <- purrr::map_chr(seq_len(nrow(f)), function(k) {
+        as.character(Biostrings::reverseComplement(
+          Biostrings::DNAString(substr(g, f$start[k], f$end[k]))
+        ))
+      })
+    } else {
+      f <- arrange(f, start)
+      s <- substring(g, f$start, f$end)
+    }
+    paste(s, collapse = "")
+  })
+  select(
+    aln, contig, target, ref, score, identity, positive, q_len, q_cov,
+    n_fs, n_stop, cds
+  )
+}
+
+#' Best miniprot alignment per contig and gene
+#'
+#' @param aln Output of parse_miniprot_gff().
+#'
+#' @return One row per contig and target: the alignment with the highest
+#'   score (ties: highest identity).
+#'
+best_miniprot_hits <- function(aln) {
+  aln %>%
+    arrange(desc(score), desc(identity)) %>%
+    distinct(contig, target, .keep_all = TRUE)
+}
+
+#' Extract plastid CDS from genomes or contigs with miniprot
+#'
+#' miniprot is run once per genome (all contigs of an SRA run together):
+#' it reports only the alignments of each reference protein that score
+#' close to that protein's best one, so with many genomes in one run most
+#' genomes would miss genes.
+#'
+#' @param fasta_tbl Tibble with columns accession (GenBank accession or SRA
+#'   contig, "<run>_c<i>") and seq (DNAbin), as plastome_fasta.
+#' @param ref_proteins Path to the reference protein FASTA.
+#' @param target_genes Genes to keep.
+#' @param other_args Other miniprot arguments.
+#' @param threads Number of threads per miniprot run.
+#'
+#' @return Tibble: accession (as in fasta_tbl), target, cds, score,
+#'   identity, q_cov, n_fs, n_stop. One row per accession (or contig) and
+#'   gene (the best hit).
+#'
+extract_cds_miniprot <- function(fasta_tbl, ref_proteins, target_genes,
+                                 other_args = c("-j", "0"), threads = 1) {
+  # as.character() on DNAbin needs ape's S3 methods registered
+  loadNamespace("ape")
+  genomes <- purrr::map_chr(fasta_tbl$seq, function(s) {
+    # DNAbin vector, or a list of one DNAbin vector
+    x <- as.character(s)
+    if (is.list(x)) x <- x[[1]]
+    toupper(paste(x, collapse = ""))
+  })
+  names(genomes) <- fasta_tbl$accession
+  genome_id <- stringr::str_remove(fasta_tbl$accession, "_c[0-9]+$")
+  purrr::map_dfr(split(genomes, genome_id), function(g) {
+    gff <- run_miniprot(g, ref_proteins, other_args, threads = threads)
+    parse_miniprot_gff(gff, g)
+  }) %>%
+    filter(target %in% target_genes) %>%
+    select(
+      accession = contig, target, cds, score, identity, q_cov, n_fs, n_stop
+    )
+}
+
+#' Flag miniprot hits that are a paralog's "shadow"
+#'
+#' miniprot reports the best alignment per contig and gene, so the reference
+#' protein of one gene also aligns to a paralogous gene on the same contig
+#' (e.g. psaA protein to the psaB gene, at about 50% identity). When an
+#' assembly lacks the real gene (common in fragmented SRA assemblies), that
+#' shadow would otherwise be kept as the gene. A hit is flagged as a shadow
+#' when another hit on the same contig, for a different gene, has both a
+#' higher score and a higher identity, and contains most of the shadow's
+#' sequence. Requiring a higher identity too keeps genes that really
+#' overlap in the genome (e.g. psbD and psbC).
+#'
+#' @param hits Contig-level hits (one row per contig and gene), with columns
+#'   accession (contig name), target, score, identity and cds.
+#' @param k Length of the anchor k-mers taken from each hit's CDS.
+#' @param n_anchor Number of evenly spaced anchors per hit.
+#' @param min_shared Minimum fraction of anchors that must be found in the
+#'   better hit's CDS to call a shadow.
+#'
+#' @return `hits` with a column shadow_of: the gene whose hit the row
+#'   shadows, or NA.
+#'
+drop_paralog_shadows <- function(hits, k = 25, n_anchor = 5,
+                                 min_shared = 0.6) {
+  shadow_of <- rep(NA_character_, nrow(hits))
+  by_contig <- split(seq_len(nrow(hits)), hits$accession)
+  for (ix in by_contig[lengths(by_contig) > 1]) {
+    for (i in ix) {
+      s <- hits$cds[i]
+      if (is.na(s) || nchar(s) < k) next
+      better <- ix[
+        hits$target[ix] != hits$target[i] &
+          hits$score[ix] > hits$score[i] &
+          hits$identity[ix] > hits$identity[i]
+      ]
+      if (length(better) == 0) next
+      starts <- unique(round(seq(1, nchar(s) - k + 1, length.out = n_anchor)))
+      anchors <- substring(s, starts, starts + k - 1)
+      found <- vapply(
+        anchors, function(a) grepl(a, hits$cds[better], fixed = TRUE),
+        logical(length(better))
+      )
+      shared <- rowMeans(matrix(found, nrow = length(better)))
+      if (any(shared >= min_shared)) {
+        cand <- better[shared >= min_shared]
+        shadow_of[i] <- hits$target[cand[which.max(hits$score[cand])]]
+      }
+    }
+  }
+  hits$shadow_of <- shadow_of
+  hits
+}
+
+#' Flag low-identity CDS that another gene's protein fits better
+#'
+#' Complements drop_paralog_shadows(), which only sees a better hit on the
+#' same contig. miniprot drops weak secondary alignments, so a fragment of
+#' gene A can carry only gene B's (paralogous) hit. Here each candidate CDS
+#' is aligned again to all reference proteins; it is a paralog when another
+#' gene's protein aligns with a higher score and an identity at least
+#' `margin` higher than its own gene's protein.
+#'
+#' @param ref_proteins Path to the reference proteins (as for
+#'   extract_cds_miniprot()).
+#' @param cand Tibble with columns id (unique), target, cds, score and
+#'   identity (the original hit, used if miniprot doesn't report the own
+#'   gene's alignment again).
+#' @param margin Minimum identity advantage of the other gene.
+#' @param other_args Passed to run_miniprot(). By default miniprot outputs
+#'   only a protein's alignments scoring within 1% of its best one
+#'   (`--outs 0.99`, plus `-p`, `-N`, `--outn`); the defaults here report
+#'   them all.
+#' @param threads Number of candidates aligned in parallel. Each candidate
+#'   gets its own miniprot run: in a shared run, a protein's alignments to
+#'   different candidates compete, so the result for one candidate would
+#'   depend on which others are in the run.
+#'
+#' @return Named character vector (names = cand$id): the gene the CDS fits
+#'   better, or NA.
+#'
+find_reciprocal_paralogs <- function(cand, ref_proteins, margin = 0.1,
+                                     other_args = c(
+                                       "-j", "0", "-p", "0", "-N", "10000",
+                                       "--outn=10000", "--outs=0"
+                                     ),
+                                     threads = 1) {
+  out <- purrr::set_names(rep(NA_character_, nrow(cand)), cand$id)
+  if (nrow(cand) == 0) return(out)
+  res <- parallel::mclapply(
+    seq_len(nrow(cand)),
+    function(i) {
+      g <- purrr::set_names(cand$cds[i], cand$id[i])
+      parse_miniprot_gff(
+        run_miniprot(g, ref_proteins, other_args, threads = 1), g
+      )
+    },
+    mc.cores = threads
+  )
+  failed <- purrr::map_lgl(res, ~ inherits(.x, "try-error"))
+  assertthat::assert_that(
+    !any(failed), msg = "miniprot failed in find_reciprocal_paralogs()"
+  )
+  res <- dplyr::bind_rows(res)
+  own <- cand %>%
+    select(id, own_target = target, hit_score = score,
+           hit_identity = identity) %>%
+    left_join(
+      select(res, id = contig, own_target = target, own_score = score,
+             own_identity = identity),
+      by = c("id", "own_target")
+    ) %>%
+    mutate(
+      own_score = dplyr::coalesce(own_score, hit_score),
+      own_identity = dplyr::coalesce(own_identity, hit_identity)
+    )
+  other <- own %>%
+    inner_join(
+      select(res, id = contig, target, score, identity),
+      by = "id", relationship = "many-to-many"
+    ) %>%
+    filter(
+      target != own_target,
+      score > own_score,
+      identity >= own_identity + margin
+    ) %>%
+    arrange(desc(score)) %>%
+    distinct(id, .keep_all = TRUE)
+  out[other$id] <- other$target
+  out
+}
+
+#' Quality-filter miniprot CDS and format them like extracted plastome loci
+#'
+#' Every contig-level hit gets a keep_reason: "paralog shadow" (see
+#' drop_paralog_shadows()), "paralog (reciprocal)" (see
+#' find_reciprocal_paralogs()), a frameshift, a length not a multiple of 3, too
+#' many internal stops, a length far from the gene's median, or "ok". SRA
+#' contigs ("<run>_c<i>") are then collapsed to their run, keeping the
+#' best-scoring hit that passed, so a failing best hit doesn't hide a
+#' passing one on another contig. The terminal stop codon is removed.
+#'
+#' @param cds_hits Output of extract_cds_miniprot() (all batches).
+#' @param max_stop Maximum number of internal stop codons (RNA editing
+#'   leaves some in fern plastid genes).
+#' @param min_len_rel,max_len_rel Allowed length relative to the gene's
+#'   median. The minimum is low because partial genes from fragmented SRA
+#'   assemblies are still in frame (miniprot aligns at the protein level).
+#'   The median is taken over the best-scoring hit per accession and gene,
+#'   so that the many short SRA fragments don't pull it down.
+#' @param ref_proteins Path to the reference proteins. If given, passing
+#'   hits with an identity below the gene's `floor_q` quantile among GenBank
+#'   plastomes are checked with find_reciprocal_paralogs(). NULL skips the
+#'   check.
+#' @param floor_q Quantile of GenBank identity (per gene) below which a hit
+#'   is checked.
+#' @param threads miniprot threads for the reciprocal check.
+#'
+#' @return List: genes (tibble with seq (list of DNAbin named by
+#'   accession), accession and target, as plastome_genes_extracted) and qc
+#'   (one row per accession and gene: the hit kept, or, if none passed, the
+#'   best hit with the reason it was dropped; contig is the contig it came
+#'   from and shadow_of the paralogous gene, if any).
+#'
+qc_plastome_cds <- function(cds_hits, ref_proteins = NULL, max_stop = 10,
+                            min_len_rel = 0.1, max_len_rel = 1.5,
+                            floor_q = 0.01, threads = 1) {
+  hits <- cds_hits %>%
+    drop_paralog_shadows() %>%
+    mutate(
+      contig = accession,
+      accession = stringr::str_remove(accession, "_c[0-9]+$"),
+      cds = sub("(TAA|TAG|TGA)$", "", cds),
+      len = nchar(cds)
+    )
+  med_len <- hits %>%
+    arrange(desc(score)) %>%
+    distinct(accession, target, .keep_all = TRUE) %>%
+    group_by(target) %>%
+    summarize(med_len = median(len), .groups = "drop")
+  qc <- hits %>%
+    left_join(med_len, by = "target") %>%
+    mutate(
+      len_rel = len / med_len,
+      keep_reason = dplyr::case_when(
+        !is.na(shadow_of) ~ "paralog shadow",
+        n_fs > 0 ~ "frameshift",
+        len %% 3 != 0 ~ "not in frame",
+        n_stop > max_stop ~ "too many stops",
+        len_rel < min_len_rel ~ "too short",
+        len_rel > max_len_rel ~ "too long",
+        .default = "ok"
+      )
+    ) %>%
+    select(-med_len)
+  if (!is.null(ref_proteins)) {
+    # GenBank plastomes are one record each (contig == accession)
+    floors <- qc %>%
+      filter(keep_reason == "ok", contig == accession) %>%
+      group_by(target) %>%
+      summarize(id_floor = quantile(identity, floor_q), .groups = "drop")
+    cand <- qc %>%
+      mutate(id = paste0("h", dplyr::row_number())) %>%
+      left_join(floors, by = "target") %>%
+      filter(keep_reason == "ok", identity < id_floor)
+    para <- find_reciprocal_paralogs(
+      select(cand, id, target, cds, score, identity), ref_proteins,
+      threads = threads
+    )
+    hit_ids <- paste0("h", seq_len(nrow(qc)))
+    is_para <- hit_ids %in% names(para)[!is.na(para)]
+    qc$shadow_of[is_para] <- para[hit_ids[is_para]]
+    qc$keep_reason[is_para] <- "paralog (reciprocal)"
+  }
+  qc <- qc %>%
+    arrange(keep_reason != "ok", desc(score)) %>%
+    distinct(accession, target, .keep_all = TRUE)
+  genes <- qc %>%
+    filter(keep_reason == "ok") %>%
+    mutate(seq = purrr::map2(cds, accession, function(x, acc) {
+      ape::as.DNAbin(purrr::set_names(list(strsplit(tolower(x), "")[[1]]), acc))
+    })) %>%
+    select(seq, accession, target) %>%
+    assertr::assert_rows(
+      assertr::col_concat, assertr::is_uniq, accession, target
+    )
+  list(genes = genes, qc = select(qc, -cds))
+}
+
+# Plastome (backbone) codon matrix ----
+
+#' Codon-align the CDS of one gene
+#'
+#' Translates with the plastid code (11; internal stops from RNA editing
+#' become X), aligns the amino acids with MAFFT, and threads the codons
+#' back onto the amino-acid alignment. Amino-acid columns present in fewer
+#' than `min_occupancy` of the sequences are dropped with their codons.
+#' Same method as codon_align_gene() in R/cs_functions.R, with MAFFT
+#' settings that scale to thousands of sequences.
+#'
+#' @param seqs Named character vector of in-frame CDS (no terminal stop
+#'   needed; one is removed if present).
+#' @param nt Number of MAFFT threads.
+#' @param mafft_args MAFFT alignment arguments.
+#' @param min_occupancy Minimum fraction of sequences with a residue for an
+#'   amino-acid column to be kept.
+#'
+#' @return Character matrix of nucleotides (rows named as seqs), a multiple
+#'   of 3 columns wide, starting at codon position 1.
+#'
+align_codons <- function(seqs, nt = 1, mafft_args = "--auto",
+                         min_occupancy = 0.1) {
+  seqs <- toupper(seqs)
+  has_stop <- substring(seqs, nchar(seqs) - 2) %in% c("TAA", "TAG", "TGA")
+  seqs[has_stop] <- substr(seqs[has_stop], 1, nchar(seqs[has_stop]) - 3)
+  assertthat::assert_that(all(nchar(seqs) %% 3 == 0))
+  aa <- translate_plastid_cds(seqs)
+  names(aa) <- names(seqs)
+  in_f <- tempfile(fileext = ".fa")
+  out_f <- tempfile(fileext = ".fa")
+  on.exit(unlink(c(in_f, out_f)))
+  writeLines(paste0(">", names(aa), "\n", aa), in_f)
+  status <- system2(
+    "mafft", c(mafft_args, "--amino", "--quiet", "--thread", nt, in_f),
+    stdout = out_f
+  )
+  assertthat::assert_that(status == 0, msg = "MAFFT failed")
+  aln <- Biostrings::readAAStringSet(out_f)
+  aa_mat <- do.call(rbind, strsplit(as.character(aln), ""))
+  rownames(aa_mat) <- names(aln)
+  assertthat::assert_that(setequal(rownames(aa_mat), names(seqs)))
+  nt_mat <- matrix(
+    "-", nrow(aa_mat), 3 * ncol(aa_mat),
+    dimnames = list(rownames(aa_mat), NULL)
+  )
+  for (sp in rownames(aa_mat)) {
+    s <- seqs[[sp]]
+    starts <- seq(1, nchar(s), by = 3)
+    codons <- substring(s, starts, starts + 2)
+    pos <- which(aa_mat[sp, ] != "-")
+    assertthat::assert_that(
+      length(pos) == length(codons),
+      msg = paste("Codon count does not match the alignment for", sp)
+    )
+    nt_mat[sp, as.vector(rbind(3 * pos - 2, 3 * pos - 1, 3 * pos))] <-
+      strsplit(paste(codons, collapse = ""), "")[[1]]
+  }
+  keep <- colMeans(aa_mat != "-") >= min_occupancy
+  nt_mat[, rep(keep, each = 3), drop = FALSE]
+}
+
+#' Codon-align one gene of the plastome data
+#'
+#' @param cds_tbl Tibble for one target with columns species, target and
+#'   seq (list of DNAbin), as plastome_seqs_combined_filtered.
+#' @inheritParams align_codons
+#'
+#' @return Tibble with one row: target, aln (list with the nucleotide
+#'   character matrix from align_codons()).
+#'
+align_codons_tbl <- function(cds_tbl, nt = 1, mafft_args = "--auto",
+                             min_occupancy = 0.1) {
+  loadNamespace("ape")
+  assertthat::assert_that(n_distinct(cds_tbl$target) == 1)
+  seqs <- purrr::map_chr(cds_tbl$seq, function(s) {
+    x <- as.character(s)
+    if (is.list(x)) x <- x[[1]]
+    paste(x, collapse = "")
+  })
+  names(seqs) <- cds_tbl$species
+  assertthat::assert_that(!anyDuplicated(names(seqs)))
+  tibble(
+    target = cds_tbl$target[1],
+    aln = list(align_codons(seqs, nt, mafft_args, min_occupancy))
+  )
+}
+
+#' Concatenate codon alignments into the plastome matrix
+#'
+#' @param aln_tbl Tibble from align_codons_tbl() (all genes).
+#'
+#' @return List: nt (DNAbin matrix; missing genes as gaps) and parts
+#'   (tibble of locus, start, end; each locus starts at codon position 1).
+#'
+concat_codon_alignments <- function(aln_tbl) {
+  aln_tbl <- arrange(aln_tbl, target)
+  species <- sort(unique(unlist(purrr::map(aln_tbl$aln, rownames))))
+  blocks <- purrr::map(aln_tbl$aln, function(m) {
+    out <- matrix("-", length(species), ncol(m),
+                  dimnames = list(species, NULL))
+    out[rownames(m), ] <- m
+    out
+  })
+  widths <- purrr::map_int(blocks, ncol)
+  list(
+    nt = ape::as.DNAbin(tolower(do.call(cbind, blocks))),
+    parts = tibble(
+      locus = aln_tbl$target, end = cumsum(widths),
+      start = end - widths + 1
+    ) %>%
+      select(locus, start, end)
+  )
+}
+
+#' Columns as an IQ-TREE charset range
+#'
+#' @param x Increasing column numbers.
+#'
+#' @return "start-end\\step" if x is evenly spaced (step 1 written as
+#'   "start-end"), else the columns separated by spaces.
+#'
+cols_to_charset <- function(x) {
+  if (length(x) == 1) return(as.character(x))
+  d <- unique(diff(x))
+  if (length(d) != 1) return(paste(x, collapse = " "))
+  if (d == 1) sprintf("%d-%d", x[1], x[length(x)])
+  else sprintf("%d-%d\\%d", x[1], x[length(x)], d)
+}
+
+#' Write the inputs of the plastome backbone tree
+#'
+#' Codon positions 1+2 as nucleotides, partitioned by the frozen scheme
+#' (gene x codon position groups, each with a model), and 3rd positions
+#' RY-coded as binary characters (R = 0, Y = 1; columns without variation
+#' dropped) in their own partition. RY-coding reduces composition bias and
+#' saturation at 3rd positions while keeping transversions (Woese et al.
+#' 1991; Phillips et al. 2004; Cox et al. 2014).
+#'
+#' @param codon_matrix Output of concat_codon_alignments().
+#' @param scheme Tibble with columns group, model and member ("<gene>_<1|2>"
+#'   or "ry3"), from data_raw/plastome_partition_scheme.csv.
+#' @param wd Directory to write to.
+#'
+#' @return Paths of the files written (nt12.fasta, ry3.fasta,
+#'   partitions.nex).
+#'
+write_plastome_tree_inputs <- function(codon_matrix, scheme, wd) {
+  fs::dir_create(wd)
+  nt <- as.character(codon_matrix$nt)
+  nt[] <- toupper(nt)
+  cols <- purrr::pmap_dfr(codon_matrix$parts, function(locus, start, end) {
+    tibble(col = start:end, locus = locus,
+           pos = ((start:end) - start) %% 3 + 1)
+  })
+  stopifnot(nrow(cols) == ncol(nt))
+  # 1st + 2nd positions
+  keep12 <- cols$pos != 3
+  cols12 <- cols[keep12, ] %>% mutate(file_col = row_number())
+  # 3rd positions, RY-coded
+  third <- nt[, cols$pos == 3, drop = FALSE]
+  ry <- matrix("-", nrow(third), ncol(third), dimnames = dimnames(third))
+  ry[third %in% c("A", "G", "R")] <- "0"
+  ry[third %in% c("C", "T", "Y")] <- "1"
+  ry <- ry[, apply(ry, 2, function(x) length(unique(x[x != "-"])) > 1),
+           drop = FALSE]
+  write_fasta_chr <- function(m, path) {
+    writeLines(
+      paste0(">", rownames(m), "\n", apply(m, 1, paste, collapse = "")),
+      path
+    )
+    path
+  }
+  f12 <- write_fasta_chr(nt[, keep12, drop = FALSE], fs::path(wd, "nt12.fasta"))
+  fry <- write_fasta_chr(ry, fs::path(wd, "ry3.fasta"))
+  # Charsets: one per scheme group; genes missing from the scheme go to the
+  # largest group of the same codon position
+  cols12 <- mutate(cols12, member = paste0(locus, "_", pos))
+  nt_scheme <- filter(scheme, member != "ry3")
+  missing <- setdiff(unique(cols12$member), nt_scheme$member)
+  if (length(missing) > 0) {
+    largest <- cols12 %>%
+      inner_join(nt_scheme, by = "member") %>%
+      count(group, pos) %>%
+      group_by(pos) %>%
+      slice_max(n, n = 1, with_ties = FALSE)
+    nt_scheme <- bind_rows(nt_scheme, tibble(
+      member = missing,
+      group = largest$group[match(
+        as.integer(sub(".*_", "", missing)), largest$pos
+      )]
+    ) %>%
+      left_join(distinct(scheme, group, model), by = "group"))
+  }
+  sets <- cols12 %>%
+    inner_join(nt_scheme, by = "member") %>%
+    group_by(group, member) %>%
+    summarise(def = cols_to_charset(file_col), .groups = "drop") %>%
+    group_by(group) %>%
+    summarise(def = paste(def, collapse = " "), .groups = "drop") %>%
+    left_join(distinct(nt_scheme, group, model), by = "group")
+  ry_model <- scheme$model[scheme$member == "ry3"]
+  nex <- c(
+    "#nexus", "begin sets;",
+    sprintf("  charset %s = nt12.fasta: %s;", sets$group, sets$def),
+    "  charset ry3 = ry3.fasta: *;",
+    "  charpartition mymodels =",
+    paste0(
+      "    ", c(sets$model, ry_model), ": ", c(sets$group, "ry3"),
+      c(rep(",", nrow(sets)), ";")
+    ),
+    "end;"
+  )
+  fnex <- fs::path(wd, "partitions.nex")
+  writeLines(nex, fnex)
+  c(f12, fry, fnex)
+}
+
+#' Run IQ-TREE on input files and return the consensus tree
+#'
+#' @param wd Directory with the input files; IQ-TREE runs there.
+#' @param args IQ-TREE arguments (without -pre, -nt).
+#' @param prefix Output prefix.
+#' @param nt Number of threads.
+#' @param inputs Input file paths (only for targets to track them).
+#'
+#' @return The UFBoot consensus tree (.contree), with support as node
+#'   labels.
+#'
+run_iqtree_files <- function(wd, args, prefix, nt, inputs = NULL) {
+  res <- processx::run(
+    "iqtree2", c(args, "-pre", prefix, "-nt", nt, "-redo", "-quiet"),
+    wd = wd, error_on_status = FALSE
+  )
+  if (res$status != 0) {
+    log_file <- fs::path(wd, paste0(prefix, ".log"))
+    log <- if (fs::file_exists(log_file)) readLines(log_file) else character()
+    stop(
+      "IQ-TREE failed in ", wd, ":\n",
+      paste(tail(c(res$stderr, log), 30), collapse = "\n")
+    )
+  }
+  ape::read.tree(fs::path(wd, paste0(prefix, ".contree")))
+}
+
 #' Drop SRA runs that are misidentified or have too few loci
 #'
 #' GenBank accessions pass through unchanged; select_plastome_seqs() then
@@ -11917,11 +13080,16 @@ flag_sra_misidentified <- function(plastome_genes, plastome_metadata_renamed,
 #'
 #' @param plastome_genes Output of collapse_sra_contigs()
 #' @param sra_misid Output of flag_sra_misidentified()
+#' @param sra_conflicts Output of check_sra_conflicts()
 #' @param min_loci Minimum number of loci an SRA run must have
 #' @return Filtered plastome_genes
 filter_sra_plastome_genes <- function(plastome_genes, sra_misid,
+                                      sra_conflicts = NULL,
                                       min_loci = 20) {
-  flagged <- sra_misid$accession[sra_misid$flagged]
+  flagged <- c(
+    sra_misid$accession[sra_misid$flagged],
+    sra_conflicts$accession[sra_conflicts$flagged]
+  )
   too_few <- plastome_genes %>%
     filter(is_sra_run(accession)) %>%
     count(accession) %>%

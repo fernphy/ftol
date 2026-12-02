@@ -1,5 +1,14 @@
 # Plastome backbone investigation: Cyatheales + Salviniales topology
 
+> **Update (2026-11):** the follow-up investigation
+> (`docs/cs_investigation_plan.md`) traced C-S to the superCRUNCH loci
+> (introns, flanks, out-of-frame starts) plus an unpartitioned model. With
+> miniprot-extracted, codon-aligned CDS, a gene x codon-position scheme and
+> RY-coded 3rd positions, Cyatheales + Polypodiales gets UFBoot 100. That
+> method is being ported to the main pipeline (`docs/plastome_cds_plan.md`).
+> The "working conclusion" below is kept as the record of what was thought
+> at the time.
+
 ## Problem statement
 
 Across many iterations of the plastome (whole-plastid-genome) backbone

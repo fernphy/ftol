@@ -68,15 +68,24 @@ these are two independent jobs.
 [`main_pipeline_cron.sh`](../main_pipeline_cron.sh) (repo root, committed
 alongside `run.sh`/`gb_download_cron.sh`):
 
-1. Skips the tick (exit 0) if `_targets/meta/progress` was touched in the
-   last hour — same cross-container staleness guard as
-   `gb_download_cron.sh`, same caveat: **comment out the crontab line before
-   running the pipeline by hand**, the guard is a backstop, not a
-   substitute. The progress file goes quiet for hours during the long IQ-TREE
-   replicates, so it also skips if any container from the `run.sh` image is
-   running. **Don't re-enable the cron line while a run is in progress** (a
-   duplicate run once started this way and shared the IQ-TREE checkpoints).
-2. Compares `tar_read(current_release, store = "_targets_gb_store")` (the
+1. Skips the tick (exit 0) while the hold file
+   `_targets/user/.main_pipeline_hold` exists (gitignored; its text is the
+   reason, shown in the cron log). **Create it before running the pipeline
+   by hand** (`echo "<reason>" > _targets/user/.main_pipeline_hold`) and
+   remove it only once the run has finished: no crontab edit needed. It is
+   also how to stop cron from moving on after a partial run that you want
+   to check first.
+2. Skips the tick if `_targets/meta/progress` was touched in the last hour
+   — same cross-container staleness guard as `gb_download_cron.sh`. The
+   progress file goes quiet for hours during the long IQ-TREE replicates,
+   so it also skips if any container from the `run.sh` image is running,
+   except the `gb_download` and `sra_scan` jobs: they use the same image
+   (the `IMAGE_TAG` in `run.sh`, fernphy/ftol#50) but carry an `ftol.job`
+   label. An unlabelled container (e.g. a hand-rolled `docker run`) counts
+   as a pipeline run. These are backstops, not a substitute for the hold
+   file (a duplicate run once started at 03:00 and shared the IQ-TREE
+   checkpoints).
+3. Compares `tar_read(current_release, store = "_targets_gb_store")` (the
    release `gb_download` has actually pulled) against the **last fully
    processed release**, kept in `_targets/user/.last_processed_gb_release`
    (gitignored, so it can't dirty the repo). Equal → exit 0 (the common case).
@@ -96,18 +105,18 @@ alongside `run.sh`/`gb_download_cron.sh`):
    For testing, `MAIN_PIPELINE_DRY_RUN=1` makes the job decide and report
    without starting a run, and `MAIN_PIPELINE_STATE_FILE=<path>` overrides the
    marker location.
-3. Diverge → `bash run.sh` (reads `IMAGE_TAG` out of `run.sh` itself rather
+4. Diverge → `bash run.sh` (reads `IMAGE_TAG` out of `run.sh` itself rather
    than duplicating it), waits for the detached container to exit by
    polling `docker ps`, then checks `tar_meta(fields = "error")` for a clean
    finish.
-4. Clean finish → runs `R/publish_figshare.R` and `R/snapshot_ftol_data.R` in
+5. Clean finish → runs `R/publish_figshare.R` and `R/snapshot_ftol_data.R` in
    one container, as the host user (`HOST_UID`/`HOST_GID`, so nothing in the
    repo ends up root-owned) with the gitconfig mounted read-only at
    `/etc/gitconfig_persisted` (commit author only). The container has no `gh`
    and no credentials, so the snapshot **commits but does not push**; the
    script then pushes `ftol_data` from the host
    (`git -C ftol_data push origin main`), which has the `gh` credentials.
-5. Either way, emails `joelnitta@gmail.com` via `send_release_ready_email()`
+6. Either way, emails `joelnitta@gmail.com` via `send_release_ready_email()`
    — `"ready"` (snapshot + FigShare succeeded, your turn to review/release),
    `"publish_failed"` (pipeline succeeded but the snapshot/FigShare step
    errored), or `"pipeline_failed"` (`run.sh` itself errored).
@@ -128,17 +137,21 @@ It runs daily (idempotent) so a month is not skipped if the server was down on t
 The first run only records today's date; the first real rotation is at the next month
 boundary. See the `run-tar-make` skill ("Log maintenance") for what to keep in `logs/`.
 
-## Enabling and disabling the job
+## Pausing and resuming the job
 
-Same recipe as `gb_download_cron.sh` (see `docs/nittalab_gb_download.md`),
-substituting the schedule line:
+To pause, use the hold file (step 1 above), not the crontab:
 
 ```bash
-# Disable
-crontab -l | sed 's|^0 3 \* \* \*|#DISABLED# 0 3 * * *|' | crontab -
-# Re-enable
-crontab -l | sed 's|^#DISABLED# ||' | crontab -
+# Pause (the text is the reason, printed in the cron log at each tick)
+echo "<date>: <reason>" > _targets/user/.main_pipeline_hold
+# Resume (the next 03:00 tick runs as normal)
+rm _targets/user/.main_pipeline_hold
 ```
+
+Only to remove the job for good (e.g. moving it to another server), comment
+out its crontab line with the recipe in `docs/nittalab_gb_download.md`
+("Removing the job from the crontab"), substituting the schedule line
+(`0 3 * * *`).
 
 ## What to expect
 

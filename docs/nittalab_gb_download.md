@@ -74,9 +74,9 @@ check is enough — daily is a safe, simple default. Since a full run can take
   (the running pipeline touches it constantly) and skips the tick, exiting 0,
   if it was modified in the last hour.
 
-Still: **before running the pipeline by hand, comment out the crontab line**,
-and re-enable it afterward. The staleness check is a backstop, not a
-substitute.
+Still: **before running the pipeline by hand, put the job on hold** (see
+"Pausing and resuming the job" below), and remove the hold afterward. The
+staleness check is a backstop, not a substitute.
 
 The `docker run` invocation lives in a small wrapper script,
 [`gb_download_cron.sh`](../gb_download_cron.sh) (repo root, committed
@@ -108,11 +108,31 @@ jnitta's crontab entry (daily at 00:00):
 ```
 
 `logs/` must exist and be writable by `jnitta` (it's gitignored). `flock`
-creates `.gb_download.lock` on first run (also gitignored). Adjust the image
-tag if `run.sh` moves off `joelnitta/ftol:latest`.
+creates `.gb_download.lock` on first run (also gitignored). The script runs
+the image pinned as `IMAGE_TAG` in `run.sh`, the same one as the main
+pipeline, so a new image tag only needs changing there (fernphy/ftol#50).
 
-## Enabling and disabling the job
+## Pausing and resuming the job
 
+To pause, create the hold file; the wrapper checks it first and skips every
+tick (exit 0) while it exists, printing its text in
+`logs/gb_download_cron.log`. No crontab edit needed:
+
+```bash
+# Pause (the text is the reason)
+echo "<date>: <reason>" > _targets/user/.gb_download_hold
+# Resume (the next 00:00 tick runs as normal)
+rm _targets/user/.gb_download_hold
+```
+
+Pause before running the pipeline by hand (see the overlap note above), and
+whenever the server is being worked on. `GB_DOWNLOAD_HOLD_FILE` overrides
+the path (for testing). The main pipeline has its own hold file,
+`_targets/user/.main_pipeline_hold` (`docs/nittalab_main_pipeline_cron.md`).
+
+## Removing the job from the crontab
+
+Only to remove the job for good (e.g. moving it to another server).
 `crontab -e` is interactive; to toggle the entry from a script or a
 non-interactive session, filter the crontab through `crontab -`.
 
@@ -128,9 +148,7 @@ Re-enable:
 crontab -l | sed 's|^#DISABLED# ||' | crontab -
 ```
 
-Confirm with `crontab -l`. Disable the job before running the pipeline by
-hand (see the overlap note above), and whenever the server is being worked
-on; re-enable it afterward.
+Confirm with `crontab -l`.
 
 ## What to expect
 

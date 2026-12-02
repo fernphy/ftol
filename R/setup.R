@@ -4,6 +4,7 @@ library(fs)
 # Set up folders ----
 
 dir_create("_targets/user/data_raw/ref_aln")
+dir_create("_targets/user/data_raw/ref_proteins")
 dir_create("_targets/user/data_raw/restez/sql_db")
 dir_create("_targets/user/intermediates/blast_sanger")
 dir_create("_targets/user/intermediates/iqtree")

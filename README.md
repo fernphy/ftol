@@ -30,6 +30,7 @@ _targets
 └── user
     ├── data_raw
     │   ├── ref_aln
+    │   ├── ref_proteins
     │   └── restez
     │       └── sql_db
     ├── intermediates
@@ -110,6 +111,51 @@ bash run.sh
 ```
 
 `HOST_UID` and `HOST_GID` are set automatically from the calling user.
+
+#### Scheduled runs (cron) and pausing them
+
+On the lab server, [main_pipeline_cron.sh](main_pipeline_cron.sh) runs daily
+from cron and starts `run.sh` when a new GenBank release has been downloaded
+(details: [docs/nittalab_main_pipeline_cron.md](docs/nittalab_main_pipeline_cron.md)).
+
+To pause it, create the hold file instead of editing the crontab:
+
+```
+echo "<date>: <reason>" > _targets/user/.main_pipeline_hold
+```
+
+While that file exists, every cron tick logs the reason in
+`logs/main_pipeline_cron.log` and exits without starting a run. Remove the
+file to resume; the next tick runs as normal:
+
+```
+rm _targets/user/.main_pipeline_hold
+```
+
+The file is in the gitignored `_targets/user/`, so it never shows up in git.
+The nightly GenBank download ([gb_download_cron.sh](gb_download_cron.sh))
+pauses the same way with `_targets/user/.gb_download_hold`
+([docs/nittalab_gb_download.md](docs/nittalab_gb_download.md)).
+Use it, for example, to check a partial run before the ~10-day Sanger ML
+phase, or to keep cron from starting a run while you work on the pipeline.
+
+#### Unit tests
+
+Unit tests for pipeline functions are in [tests/testthat/](tests/testthat/)
+(testthat; fixtures in `tests/testthat/fixtures/`). They run as the
+`unit_tests` target, which reruns whenever a test file or a tested function
+changes. Targets that use the tested functions depend on it (written
+`{unit_tests; <command>}` in `_targets.R`), so they don't run if a test
+fails. Because `unit_tests` always returns `TRUE`, rerunning passing tests
+doesn't rebuild them. To test a new function, add a `test-<name>.R` file,
+add the function to the `fns` list of the `unit_tests` target (that is
+what makes targets rerun the tests when the function changes), and gate
+the target that uses it on `unit_tests`.
+To run only the tests:
+
+```
+Rscript -e 'targets::tar_make(names = "unit_tests")'
+```
 
 #### Interactive workflow (VS Code)
 

@@ -272,6 +272,14 @@ RUN conda create --prefix /env/sra --yes \
     sra-tools=3.4.1 bbmap=40.05 spades=4.3.0 && \
   conda clean --all --yes
 
+### C-S investigation tools (_targets_cs.R, docs/cs_investigation_plan.md) ###
+# miniprot: protein-to-genome alignment, to annotate CDS in unannotated
+# plastomes; MACSE: codon-aware alignment. Own env, not on PATH (as above).
+RUN conda create --prefix /env/cs --yes \
+    -c conda-forge -c bioconda --override-channels \
+    miniprot=0.18 macse=2.07 && \
+  conda clean --all --yes
+
 ### gosu — used by entrypoint.sh to drop from root to host user ###
 RUN curl -fsSL https://github.com/tianon/gosu/releases/download/1.17/gosu-amd64 \
     -o /usr/local/bin/gosu \
