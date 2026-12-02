@@ -280,6 +280,22 @@ RUN conda create --prefix /env/cs --yes \
     miniprot=0.18 macse=2.07 && \
   conda clean --all --yes
 
+### Nuclear-track tools (nuclear project, _targets_nuc.R) ###
+# HybPiper (+ its bwa, diamond, SPAdes, exonerate), fastp, and NCBI datasets
+# (genome / TSA downloads). Versions match the 2026-12-02 prototype
+# (scratch/nuc_proto/FINDINGS.md). Own env, not on PATH (as above).
+RUN conda create --prefix /env/nuc --yes \
+    -c conda-forge -c bioconda --override-channels \
+    hybpiper=2.3.4 fastp=0.26.0 ncbi-datasets-cli=18.42.0 && \
+  conda clean --all --yes
+
+# Species-tree tools: ASTER (wASTRAL) and TreeShrink. Separate env so their
+# dependencies can't conflict with HybPiper's.
+RUN conda create --prefix /env/phylo --yes \
+    -c conda-forge -c bioconda --override-channels \
+    aster=1.25 treeshrink=1.4.0 && \
+  conda clean --all --yes
+
 ### gosu — used by entrypoint.sh to drop from root to host user ###
 RUN curl -fsSL https://github.com/tianon/gosu/releases/download/1.17/gosu-amd64 \
     -o /usr/local/bin/gosu \

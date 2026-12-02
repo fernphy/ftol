@@ -21,3 +21,7 @@ cs_investigation:
   script: _targets_cs.R
   store: _targets_cs_store
   reporter_make: verbose
+nuclear:
+  script: _targets_nuc.R
+  store: _targets_nuc_store
+  reporter_make: timestamp

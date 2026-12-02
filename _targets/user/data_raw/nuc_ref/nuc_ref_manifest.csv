@@ -1,0 +1,11 @@
+item,value
+built,2026-12-02
+fermilies_commit,27e94da6c3e6b5307eb55cc6632091a416b73b60
+fermilies_targets_md5,aa30f4bb9f46d2fdee1ab53599368683
+targets_excluded_md5,863a270d2c182901b0f196cb8023759f
+goflag_ref_dir,/mnt/jnitta/project_data/goflag_filmies/ref
+goflag_ref_n_files,408
+n_loci,401
+n_sequences,28880
+nuclear_targets_fasta_md5,026b1095a4a5382696baa40c4bc304cd
+nuclear_targets_faa_md5,6365d601d0735078cefa53f9aef4785b

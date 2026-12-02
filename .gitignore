@@ -23,6 +23,7 @@ _targets
 _targets_gb_store
 _targets_sra_store
 _targets_cs_store
+_targets_nuc_store
 trash
 ftol_data
 ftolr
@@ -41,3 +42,4 @@ logs
 .secrets
 .env
 RELEASE_HANDOFF.md
+_targets_nuc_dry

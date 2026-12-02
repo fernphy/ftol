@@ -1,0 +1,15 @@
+bioproject,decision,note
+PRJNA630729,accept,"GoFlag (GoFlag 451 pilot (flagellate plants); Breinholt et al., 2021); from fermilies goflag_sra_studies.csv"
+PRJNA646399,accept,"GoFlag (Thelypteridaceae; Fawcett et al., 2021); from fermilies goflag_sra_studies.csv"
+PRJNA1040242,accept,"GoFlag (Lygodium; Pelosi et al., 2024b); from fermilies goflag_sra_studies.csv"
+PRJNA1074940,accept,"GoFlag (Ophioglossaceae; Koubínová et al., 2024); from fermilies goflag_sra_studies.csv"
+PRJNA841228,accept,"GoFlag (Polypodium and relatives; Mendez-Reneau et al., 2023); from fermilies goflag_sra_studies.csv"
+PRJNA1370119,accept,"GoFlag (Polypodium s.s. complex; Mendez-Reneau et al., 2026); from fermilies goflag_sra_studies.csv"
+PRJNA725004,accept,"GoFlag (Dryopteris and Polystichum; Tiley et al., 2024); from fermilies goflag_sra_studies.csv"
+PRJNA1404974,accept,"GoFlag (Trichomanes; Frederiksen et al., 2026); from fermilies goflag_sra_studies.csv"
+PRJNA940978,accept,"GoFlag (Gleicheniaceae; Lima et al., 2023); from fermilies goflag_sra_studies.csv"
+PRJNA810494,accept,"GoFlag (Australian Thelypteridaceae; Bloesch et al., 2022); from fermilies goflag_sra_studies.csv"
+PRJNA1095437,,Probe set not confirmed (Probe set not stated in BioProject; genus already covered); left to the automatic screen
+PRJNA1255750,,Probe set not confirmed (Probe set not stated in BioProject; genus already covered); left to the automatic screen
+PRJNA1426427,accept,"GoFlag (Pradopteris; Moran et al., 2026); from fermilies goflag_sra_studies.csv"
+PRJNA830927,,Probe set not confirmed (Plastome data; probably not GoFlag capture); left to the automatic screen
