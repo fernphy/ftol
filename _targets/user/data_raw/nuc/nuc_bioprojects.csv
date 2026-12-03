@@ -13,3 +13,4 @@ PRJNA1095437,,Probe set not confirmed (Probe set not stated in BioProject; genus
 PRJNA1255750,,Probe set not confirmed (Probe set not stated in BioProject; genus already covered); left to the automatic screen
 PRJNA1426427,accept,"GoFlag (Pradopteris; Moran et al., 2026); from fermilies goflag_sra_studies.csv"
 PRJNA830927,,Probe set not confirmed (Plastome data; probably not GoFlag capture); left to the automatic screen
+PRJNA900075,accept,"Not GoFlag: custom Psilotales288 kit (1KP orthologs); partial overlap (206-258 of 401 loci in trials, near full length); kept for Psilotales coverage (decided 2026-12-03); watch paralogs"
