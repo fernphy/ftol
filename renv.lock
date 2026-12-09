@@ -4376,13 +4376,12 @@
       "RemoteHost": "api.github.com",
       "RemoteRepo": "taxastand",
       "RemoteUsername": "joelnitta",
-      "RemotePkgRef": "joelnitta/taxastand@045008c79b4f16c57751ca7a8cf36392a8670df2",
-      "RemoteRef": "045008c79b4f16c57751ca7a8cf36392a8670df2",
-      "RemoteSha": "045008c79b4f16c57751ca7a8cf36392a8670df2",
+      "RemotePkgRef": "joelnitta/taxastand@70b2686ffeada46cfa6f9176ecbcb997f53e5a5f",
+      "RemoteRef": "70b2686ffeada46cfa6f9176ecbcb997f53e5a5f",
+      "RemoteSha": "70b2686ffeada46cfa6f9176ecbcb997f53e5a5f",
       "Requirements": [
         "R",
-        "assertthat",
-        "digest"
+        "assertthat"
       ]
     },
     "taxize": {

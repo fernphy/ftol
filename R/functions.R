@@ -2967,9 +2967,9 @@ define_varieties_to_keep = function() {
 inspect_ts_results <- function(match_results_resolved_all) {
   # - Fuzzily-matched names
   match_results_resolved_all %>%
-    # (taxastand >= 2.0.0.9000: queries without an author give
-    # "auto_fuzzy_canon")
-    filter(match_type %in% c("auto_fuzzy", "auto_fuzzy_canon")) %>%
+    # (taxastand 70b2686 renamed "auto_fuzzy" / "auto_fuzzy_canon"; queries
+    # without an author give "fuzzy_canonical")
+    filter(match_type %in% c("fuzzy", "fuzzy_canonical")) %>%
     select(query, matched_name, matched_status) %>%
     mutate(
       rgnparser::gn_parse_tidy(query) %>%
