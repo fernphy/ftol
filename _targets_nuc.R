@@ -59,6 +59,18 @@ trial_cap <- as.numeric(Sys.getenv("NUC_TRIAL_CAP", NA))
 
 send_email_setting <- as.logical(Sys.getenv("NUC_SEND_EMAIL", "TRUE"))
 
+# Data freeze: TRUE limits the capture runs to those already finished in the
+# archive, so the trees can be built without waiting for the whole scan
+freeze <- as.logical(Sys.getenv("NUC_FREEZE", "FALSE"))
+
+# Main pipeline store (read-only), for ncbi_accepted_names_map
+main_store <- Sys.getenv("NUC_MAIN_STORE", "/main_store")
+
+# Phase 2 thresholds (see nuc_choose_samples(), nuc_filter_loci())
+min_sample_loci <- as.numeric(Sys.getenv("NUC_MIN_SAMPLE_LOCI", 80))
+max_paralog_frac <- as.numeric(Sys.getenv("NUC_MAX_PARALOG_FRAC", 0.25))
+concat_threads <- as.integer(Sys.getenv("NUC_CONCAT_THREADS", 16))
+
 # Options ----
 # error = "null": a failed run (e.g. withdrawn from SRA) returns NULL so the
 # summary still builds from the others; targets keeps it outdated, so it is
@@ -87,7 +99,10 @@ tar_plan(
         nuc_select_capture_runs = nuc_select_capture_runs,
         nuc_trial_runs = nuc_trial_runs,
         nuc_screen_bioprojects = nuc_screen_bioprojects,
-        nuc_empty_capture_stats = nuc_empty_capture_stats
+        nuc_empty_capture_stats = nuc_empty_capture_stats,
+        nuc_root_tree = nuc_root_tree,
+        nuc_names_to_review = nuc_names_to_review,
+        nuc_names_map = nuc_names_map
       )
     ),
     error = "stop"
@@ -154,10 +169,17 @@ tar_plan(
     accepted <- nuc_bioproject_screen$bioproject[
       nuc_bioproject_screen$decision == "accept"
     ]
-    runs <- sort(
-      nuc_capture_runinfo$Run[nuc_capture_runinfo$BioProject %in% accepted]
-    )
+    runs <- nuc_capture_runinfo$Run[
+      nuc_capture_runinfo$BioProject %in% accepted
+    ]
+    # Breadth first, so a scan stopped early still covers the most taxa
+    runs <- nuc_order_runs_by_breadth(nuc_capture_runinfo, runs)
     if (!is.na(run_cap)) runs <- head(runs, run_cap)
+    if (freeze) {
+      runs <- runs[fs::file_exists(
+        fs::path(archive_dir, "runs", runs, "stats.tsv")
+      )]
+    }
     runs
   },
   tar_target(
@@ -190,6 +212,159 @@ tar_plan(
     },
     format = "file",
     deployment = "main"
+  ),
+
+  # Phase 2: assemblies (fern genomes and seed-plant outgroups) ----
+  tar_file(
+    nuc_targets_faa,
+    fs::path(data_raw, "nuc_ref", "nuclear_targets.faa")
+  ),
+  tar_file_read(
+    nuc_assemblies,
+    fs::path(data_raw, "nuc", "nuc_assemblies.csv"),
+    nuc_read_assemblies(!!.x)
+  ),
+  nuc_assembly_ids = nuc_assemblies$accession,
+  tar_target(
+    nuc_assembly,
+    nuc_assembly_one(
+      nuc_assembly_ids,
+      nuc_assemblies$source[nuc_assemblies$accession == nuc_assembly_ids],
+      nuc_targets_faa, archive_dir, scratch_dir, nuc_bin = nuc_bin,
+      threads = threads
+    ),
+    pattern = map(nuc_assembly_ids)
+  ),
+
+  # Phase 2: samples, one per species ----
+  tar_file(
+    nuc_name_map_file,
+    fs::path(main_store, "objects", "ncbi_accepted_names_map")
+  ),
+  # Names: the main map covers only taxids with GenBank data, so resolve
+  # every ingroup taxid to PPG with taxastand, as the main pipeline does
+  # NCBI taxonomy: our own copy, since SRA taxids can be newer than the main
+  # pipeline's dump. Refreshed weekly, except in freeze mode.
+  if (freeze) {
+    tar_target(
+      nuc_taxdump_file,
+      fs::path(archive_dir, "taxonomy", "taxdmp.zip"),
+      format = "file", deployment = "main"
+    )
+  } else {
+    tar_age(
+      nuc_taxdump_file,
+      download_taxdmp(fs::path(archive_dir, "taxonomy", "taxdmp.zip")),
+      age = as.difftime(7, units = "days"),
+      format = "file", deployment = "main"
+    )
+  },
+  # PPG reference from the main store, prepared with this image's taxastand
+  tar_file(nuc_ppg_db_file, fs::path(main_store, "objects", "ppg_db")),
+  nuc_ppg_ref = taxastand::ts_optimize_ref(readRDS(nuc_ppg_db_file)),
+  tar_file(
+    nuc_manual_matches_file, fs::path(main_store, "objects", "manual_matches")
+  ),
+  # Ingroup taxa: capture runs and ingroup assemblies, with the name SRA or
+  # the assembly gives (used when NCBI has deleted the taxid)
+  nuc_taxa = dplyr::bind_rows(
+    dplyr::transmute(
+      nuc_capture_runinfo,
+      taxid = as.character(TaxID), ncbi_name = ScientificName
+    ),
+    dplyr::bind_rows(nuc_assembly) |>
+      dplyr::filter(
+        accession %in% nuc_assemblies$accession[
+          nuc_assemblies$role == "ingroup"
+        ]
+      ) |>
+      dplyr::transmute(taxid = as.character(taxid), ncbi_name = organism)
+  ) |>
+    dplyr::distinct(taxid, .keep_all = TRUE),
+  nuc_names_resolved = nuc_resolve_names(
+    nuc_taxa, nuc_taxdump_file, nuc_ppg_ref,
+    readRDS(nuc_manual_matches_file), define_varieties_to_keep()
+  ),
+  nuc_names_review = nuc_names_to_review(nuc_names_resolved),
+  tar_file(
+    nuc_names_review_file,
+    {
+      path <- fs::path(results_dir, "nuc_names_review.csv")
+      readr::write_csv(nuc_names_review, path)
+      as.character(path)
+    }
+  ),
+  nuc_name_map = nuc_names_map(
+    nuc_names_resolved, readRDS(nuc_name_map_file)
+  ),
+  nuc_samples = nuc_choose_samples(
+    nuc_capture, nuc_capture_runinfo,
+    dplyr::bind_rows(nuc_assembly), nuc_assemblies,
+    nuc_name_map, archive_dir, min_loci = min_sample_loci
+  ),
+  nuc_outgroups = gsub(
+    " ", "_", nuc_assemblies$species[nuc_assemblies$role == "outgroup"]
+  ),
+
+  # Phase 2: loci ----
+  nuc_exons = nuc_collect_exons(nuc_samples),
+  nuc_paralogs = nuc_paralog_rates(nuc_samples, archive_dir),
+  nuc_exons_filtered = nuc_filter_loci(
+    nuc_exons, nuc_paralogs, nuc_outgroups,
+    max_paralog_frac = max_paralog_frac
+  ),
+  tar_group_by(nuc_exons_by_locus, nuc_exons_filtered, locus),
+  tar_target(
+    nuc_alignments,
+    nuc_align_locus(nuc_exons_by_locus, fs::path(results_dir, "nuc_aln")),
+    pattern = map(nuc_exons_by_locus)
+  ),
+
+  # Phase 2: trees ----
+  tar_target(
+    nuc_gene_trees,
+    nuc_gene_tree(
+      nuc_alignments$path, fs::path(results_dir, "nuc_genetrees")
+    ),
+    pattern = map(nuc_alignments)
+  ),
+  tar_file(
+    nuc_astral_tree_file,
+    nuc_wastral(
+      nuc_gene_trees, fs::path(results_dir, "nuc_trees", "nuc_wastral.tre"),
+      threads = concat_threads
+    ),
+    deployment = "main"
+  ),
+  tar_file(
+    nuc_concat_tree_file,
+    nuc_concat_tree(
+      nuc_alignments, fs::path(results_dir, "nuc_trees", "concat"),
+      threads = concat_threads
+    ),
+    deployment = "main"
+  ),
+  tar_file(
+    nuc_astral_rooted_file,
+    nuc_root_tree(
+      nuc_astral_tree_file, nuc_outgroups,
+      fs::path(results_dir, "nuc_trees", "nuc_wastral_rooted.tre")
+    )
+  ),
+  tar_file(
+    nuc_concat_rooted_file,
+    nuc_root_tree(
+      nuc_concat_tree_file, nuc_outgroups,
+      fs::path(results_dir, "nuc_trees", "nuc_concat_rooted.tre")
+    )
+  ),
+  tar_file(
+    nuc_samples_file,
+    {
+      path <- fs::path(results_dir, "nuc_samples.csv")
+      readr::write_csv(nuc_samples, path)
+      as.character(path)
+    }
   ),
 
   # Notify only when the run summary changed (i.e. new runs were processed)
