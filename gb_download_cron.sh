@@ -6,9 +6,9 @@
 # publishes a new release. Most days there is no new release, so the run
 # exits non-zero within seconds (release_check errors) and builds nothing --
 # that is normal, not a failure. On any non-zero exit this script prints the
-# recorded target errors so the log says why (usually "No new GenBank data
-# available"; the `summary` reporter set in _targets.yaml keeps the run
-# itself to a single status line instead of thousands).
+# errors of the targets that failed in that run, so the log says why (usually
+# "No new GenBank data available"), or says that tar_make() died before any
+# target ran.
 #
 # Invoked from jnitta's crontab under flock (see below). Full write-up:
 # docs/nittalab_gb_download.md
@@ -79,12 +79,23 @@ docker_run() {
     Rscript -e "$1"
 }
 
+run_start=$(date +%s)
 docker_run 'targets::tar_make()'
 status=$?
 
+# On failure, report only the targets that errored in THIS run. tar_meta()
+# alone also returns errors left over from earlier runs, which once made a
+# month of runs that died before reaching release_check (a targets version
+# prompt, 2026-11-16 to 2026-12-15) look like normal "no new release" days.
 if [ "${status}" -ne 0 ]; then
-  echo "--- recorded target errors (exit ${status}) ---"
-  docker_run 'e <- targets::tar_meta(fields = "error", complete_only = TRUE); print(e[, c("name", "error")], n = Inf)'
+  echo "--- target errors from this run (exit ${status}) ---"
+  if [ -f "${progress}" ] && \
+     [ "$(stat -c %Y "${progress}")" -ge "${run_start}" ]; then
+    docker_run 'p <- targets::tar_progress(); e <- targets::tar_meta(fields = "error", complete_only = TRUE); e <- e[e$name %in% p$name[p$progress == "errored"], c("name", "error")]; if (nrow(e)) print(e, n = Inf) else cat("No target errored: tar_make() itself failed, see output above.\n")'
+  else
+    echo "tar_make() failed before running any target (store progress not" \
+         "updated this run): see the output above. release_check did NOT run."
+  fi
 fi
 
 echo "=== gb_download cron end (exit ${status}): $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="

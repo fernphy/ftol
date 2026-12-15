@@ -61,8 +61,18 @@ tar_plan(
     path(data_raw, "restez/gb_release.txt"),
     as.numeric(readLines(!!.x))
   ),
-  # Errors (halting the whole pipeline) if no new release is available
-  release_check = assert_new_gb_release(latest_release, current_release),
+  # Errors (halting the whole pipeline) if no new release is available.
+  # error = "stop" overrides the pipeline-wide error = "continue" (set above
+  # for the download branches): without it, a "no new release" error only
+  # stops targets that must load release_check's value, and anything else
+  # outdated downstream still runs -- that is how a no-release run on
+  # 2026-12-15 (after a targets upgrade made gb_db_path outdated) rebuilt
+  # the db and overwrote data_raw/taxdmp.zip and restez_sql_db.tar.gz.
+  tar_target(
+    release_check,
+    assert_new_gb_release(latest_release, current_release),
+    error = "stop"
+  ),
 
   # Get list of plant-division files to process ----
   # (optionally capped to a handful of files for dry runs, see plant_files_cap)

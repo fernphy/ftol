@@ -83,8 +83,14 @@ The `docker run` invocation lives in a small wrapper script,
 alongside `run.sh`), so the crontab line stays readable and the quoting
 stays sane. It brackets the run with `=== gb_download cron start/end ===`
 markers, applies the staleness check above, runs `targets::tar_make()` in the
-container, and on any non-zero exit prints the recorded target errors
-(`tar_meta(fields = "error")`) so the log says *why* it stopped.
+container, and on any non-zero exit prints the errors of the targets that
+failed *in that run* (`tar_meta(fields = "error")` filtered to the targets
+`tar_progress()` marks `errored`) so the log says *why* it stopped. If
+`tar_make()` died before any target ran (e.g. a `{targets}` prompt that
+can't be answered non-interactively), it says so instead: plain
+`tar_meta()` would show stale errors from an earlier run, which once hid a
+month (2026-11-16 to 2026-12-15) of runs that never reached
+`release_check`.
 
 Key pieces of that `docker run`:
 
@@ -154,11 +160,17 @@ Confirm with `crontab -l`.
 
 - Most days, this will do nothing: `_targets_gb.R`'s `release_check` target
   errors out immediately whenever the latest NCBI release matches what's
-  already installed, so the run exits non-zero with `errored | 1` in the
-  summary line and nothing built. That's normal, not a failure to act on.
-  Confirm the reason with
-  `targets::tar_meta(fields = "error", complete_only = TRUE)` (expect
-  "No new GenBank data available").
+  already installed, so the run exits non-zero and nothing is built. That's
+  normal, not a failure to act on. The log's "target errors from this run"
+  block should show exactly one row, `release_check` / "No new GenBank data
+  available". Anything else (other targets, or "failed before running any
+  target") needs a look.
+- `release_check` has its own `error = "stop"`, overriding the pipeline-wide
+  `error = "continue"` (which is there for the per-file download branches).
+  Without it, a no-release run still runs any downstream target that happens
+  to be outdated: on 2026-12-15, after a `{targets}` upgrade, that rebuilt
+  the db and overwrote `data_raw/taxdmp.zip` and `restez_sql_db.tar.gz`
+  (restored from the FigShare v13 deposit).
 - When a new release does appear, expect the full run to take on the order
   of a day or two (network-bound: NCBI serves the whole plant division
   either way, ~1.24 TB compressed, whether streamed file-by-file or
