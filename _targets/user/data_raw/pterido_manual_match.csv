@@ -97,7 +97,6 @@ Cyathea patens hort. ex Houlston & Moore,Cyathea patens hort.; Houlst. & T.Moore
 Cyathea punctata R.C.Moran & B.llg.,Cyathea punctata R.C.Moran & B.Øllg.,NA
 Cyathea squamipes H.Karst.,Cyathea squamipes Kl.; Karst.,NA
 Cyathea tenera T.Moore,Cyathea tenera (J.Sm.) Moore,NA
-Cyrtomium fortunei var. clivicola (Makino) Tagawa,Cyrtomium fortunei var. clivicolum (Makino) Tagawa,NA
 Cystopteris chinensis Ching,Cystopteris chinensis (Ching) X.C.Zhang & R.Wei,NA
 Cystopteris laurentiana (Weath.) Blasdell,Cystopteris laurentiana (Weath.) Blasdell,NA
 Cystopteris modesta Gand.,Cystopteris modesta Ching,NCBI author is likely wrong for GenBank PV944142 and PV944143 (voucher PE; Chinese species); PPG has Gand. only as unchecked
@@ -278,7 +277,6 @@ Notholaena montieliae Yatsk. & Arbelaez,Notholaena montielae Yatsk. & Arbeláez,
 Pecluma ptilotos (Kunze) M.G.Price,Pecluma ptilota (Kunze) M.G.Price,spelling mistake in species name
 Pteris ottaria Bedd.,Pteris otaria Bedd.,spelling mistake in species name
 Terpsichore asplenifolia (L.) A.R.Sm.,Terpsichore aspleniifolia (L.) A.R.Sm.,spelling mistake in species name
-Trichomanes osmundoides DC. ex Poir.,Trichomanes osmundioides DC. ex Poir.,spelling mistake in species name
 Cibotium regale Verschaff. ex Regel,Cibotium regale Verschaff. & Lem.,author variant
 Cyathea holdridgeana Nisman & L.Gomez,Cyathea holdridgeana Nisman & M.Gómez,author variant
 Grammitis grisebachii (Underw. ex C.Chr.) Proctor,Grammitis grisebachii (Underw. ex C.Chr.) Copel.,author variant
@@ -342,3 +340,11 @@ Botrychium ternatum var. ternatum,Botrychium ternatum (Thunb.) Sw.,ambiguous can
 Ctenitis crinita var. crinita,Ctenitis crinita (Poir.) Ching,ambiguous canonical match (taxastand 2.0.0.9000); PPG 2.1.0 has two accepted records (Ching and Tardieu)
 Dicksonia youngiae C.Moore ex Baker,Dicksonia youngiae Hook. & Baker,ambiguous canonical match (taxastand 2.0.0.9000); PPG 2.1.0 has two accepted records
 Pteris oppositipinnata Fee,Pteris oppositipinnata Fée,taxastand 2.0.0.9000 auto_punct picks only the synonym Pteris oppositi-pinnata Fée (= Ormopteris pinnata)
+Christella acuminata (Houtt.) H.Lev.,Christella acuminata (Houtt.) Holttum,author variant; PPG 2.1.1 dropped the H.Lév. record this used to match
+Cyrtomium omeiense China & Shing,Cyrtomium omeiense Ching & K.H.Shing,author variant; PPG 2.1.1 corrected the author (was China & Shing)
+Deparia × kiyozumiana (Sa.Kurata) Y.Shimura,Deparia × kiyozumiana (Sa.Kurata) Shimura,author variant (PPG 2.1.1)
+Microlepia × bipinnata (Makino) Y.Shimura,Microlepia × bipinnata (Makino) Shimura,author variant (PPG 2.1.1)
+Polystichum acutipinnulum Ching & Shing,Polystichum acutipinnulum Ching & K.H.Shing,author variant (PPG 2.1.1)
+Polystichum erosum Ching & Shing,Polystichum erosum Ching & K.H.Shing,author variant (PPG 2.1.1)
+Goniophlebium niponicum var. wattii (Bedd.) Bedd.,Goniophlebium wattii (Bedd.) Panigrahi,PPG 2.1.1 marks the variety name invalid (dropped from the reference); it is a synonym of G. wattii
+Anemia mandioccana Hook.,Anemia mandiocana Raddi,PPG 2.1.1 makes Hooker's spelling unchecked (deprecated in Rhakhis); treat it as Raddi's accepted A. mandiocana (was a synonym of A. hirta up to PPG 2.1.0)

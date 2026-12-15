@@ -51,7 +51,7 @@ tar_plan(
   ),
   # Load data ----
   # PPG taxonomic database (https://github.com/pteridogroup/ppg)
-  ppg_raw = load_ppg(ver = "2.1.0"),
+  ppg_raw = load_ppg(ver = "2.1.1"),
   # Manually update names as needed (changes not yet in PPG)
   ppg_full = modify_ppg(ppg_raw),
   # Format for matching species names with taxastand
