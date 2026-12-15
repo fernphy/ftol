@@ -1058,8 +1058,11 @@ tar_plan(
   ),
   tar_file(
     match_results_ftolr,
+    # Drop taxastand's `dist` (fuzzy-match edit distance, added in taxastand
+    # 2.0.0.9000) so the published file keeps the same columns as before:
+    # every fuzzy match has already been checked by hand
     write_csv_tar(
-      match_results_resolved_all,
+      select(match_results_resolved_all, -dist),
       "ftol_data/ftol_match_results.csv"
     )
   ),
