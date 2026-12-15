@@ -256,7 +256,10 @@ so the pipeline's `_targets` is at `..`. Each bit us once:
 - **`ftol_vis` can skip its rebuild**: after `renv::install`, targets may not
   notice the new ftolr (outputs keep last release's date and tip count). Compare
   `ft_tree(drop_og = TRUE)` tip count with `ftol_tree.tree`; if stale, run
-  `targets::tar_destroy("meta", ask = FALSE)` then `tar_make()`.
+  `targets::tar_invalidate(fern_tree)` then `tar_make()` (it always happens:
+  `fern_tree` doesn't depend on ftolr's data, only the always-cue version
+  targets rerun, so the config title updates but the tree and csv don't).
+  `tar_destroy("meta")` also works but is broader than needed.
 - **`renv.lock` in each sibling repo**: patch only the `ftolr` `Version`,
   `RemoteSha` and `Hash` (snapshot to a temp lockfile and compare; `ftol_shiny`
   has the same three lines). Verify the result parses as JSON.
@@ -273,6 +276,41 @@ so the pipeline's `_targets` is at `..`. Each bit us once:
   metadata; contents can be compared with `diff -r`.
 - **Don't batch** a commit/push together with a gated public command in one
   Bash call: the classifier blocks the whole call and nothing runs.
+
+### More pitfalls found in the v1.10.1 release
+
+- **Settle the version number before `gh release create` in `ftol_data`.**
+  The repo has the Zenodo GitHub webhook: Zenodo archives the release and
+  mints a version DOI within seconds. Deleting the GitHub release afterwards
+  doesn't remove the Zenodo record (that needs Zenodo support), so switching
+  numbers after the fact leaves a stray version there. `release.R` only infers
+  the 3rd/2nd digit from the GenBank release; for a same-GenBank release with a
+  big method change (v1.10.1: new plastome backbone), raise the patch-vs-minor
+  question at the step 10 gate, not after.
+- **Change log for a release without a new GenBank release.**
+  `update_changelog()` only adds an entry when `gb_release` advances, and the
+  `changelog_history.txt` files are frozen (they don't contain the latest
+  GenBank entry; it is prepended at render time). To add a hand-written entry:
+  first write the latest GenBank entry into the history file with its
+  original date (copy it from the rendered README), then the new entry above
+  it. Otherwise the auto entry is prepended above yours with today's date.
+  Then `tar_make(names = ftol_data_readme)` (renders straight into
+  `ftol_data/`, nothing downstream) and re-run the snapshot. Leave the input
+  data (FigShare) change log alone unless the FigShare files changed.
+- **`fernphy.github.io` build failing at "Install dependencies"** with apt 404s
+  means the runner's package index is stale; `build_site.yml` now runs
+  `sudo apt-get update` first (fixed 2026-12-15). A rerun alone doesn't help.
+- **Pushing a change to `.github/workflows/`** needs the `workflow` scope on
+  the host's `gh` login, otherwise the push is rejected (GH013, "refusing to
+  allow an OAuth App to create or update workflow"). The user adds it once with
+  `! gh auth refresh -h github.com -s workflow` (interactive).
+- **`ftolr/inst/release.R` ends with `git_push()` + `gh release create`** in
+  one process. Run a copy without its last `system(...)` call (`head -n -3`)
+  for the commits and push, then run `gh release create` separately after the
+  user's go-ahead.
+- **Site `renv.lock`**: GH Actions installs from it (`setup-renv`), so the
+  three `ftolr` lines must be bumped there too, or the deployed site keeps the
+  old version even though the local render looks right.
 
 ## Working agreements that applied to this release
 
