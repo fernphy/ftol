@@ -62,9 +62,19 @@ tar_load(
 # Pre-commit checks ----
 
 # - Check targets status (no targets should be outdated)
-targets_status <- tar_git_status_targets() |>
-  # image_tag always runs, so image_tag is always outdated
-  dplyr::filter(outdated != "image_tag")
+# Uses tar_sitrep() rather than tar_outdated() (tar_git_status_targets()):
+# targets with cue = "always" (image_tag, unit_test_files_files) always count
+# as outdated, and tar_outdated() then also lists everything downstream of
+# them (94 targets after the 2026-12 run), because it can't know whether
+# their values would change. tar_sitrep() gives each target's own reasons,
+# so ignore only the `always` cue.
+sitrep <- tar_sitrep()
+targets_status <- sitrep[
+  rowSums(
+    as.data.frame(dplyr::select(sitrep, -name, -always)),
+    na.rm = TRUE
+  ) > 0,
+]
 
 assert_that(
   nrow(targets_status) == 0,
