@@ -9678,6 +9678,18 @@ get_best_tree <- function(
     str_remove_all("Maximum-likelihood tree: +") %>%
     str_squish()
 
+  con_tree_files <- sanger_ml_log_rep[
+    str_detect(sanger_ml_log_rep, "Consensus tree: +\\/")
+  ] %>%
+    str_remove_all("Consensus tree: +") %>%
+    str_squish()
+
+  assertthat::assert_that(
+    length(ml_tree_files) == length(ml_scores),
+    length(con_tree_files) == length(ml_scores),
+    msg = "Number of ML/consensus tree files doesn't match number of runs"
+  )
+
   log_files <- sanger_ml_log_rep[
     str_detect(sanger_ml_log_rep, "Screen log file: +\\/")
   ] %>%
@@ -9687,7 +9699,7 @@ get_best_tree <- function(
   switch(
     type,
     "ml" = ape::read.tree(ml_tree_files[best_index]),
-    "con" = ape::read.tree(ml_tree_files[best_index]),
+    "con" = ape::read.tree(con_tree_files[best_index]),
     "log" = readr::read_lines(log_files[best_index]),
     "Must choose 'ml', 'con', or 'log' for 'type'"
   )

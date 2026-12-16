@@ -1,3 +1,7 @@
+2026-12-16
+
+- Fix the consensus tree: in previous versions, the consensus tree (ftol_sanger_con.tre) was identical to the maximum-likelihood tree, and the dated consensus tree (ftol_sanger_con_dated.tre) had the same topology as the maximum-likelihood tree (dated separately). Both now contain the extended majority-rule consensus of the ultrafast bootstrap trees from the same IQ-TREE run as the maximum-likelihood tree, dated with treePL. No other analyses changed
+
 2026-12-15
 
 - Infer the plastome backbone tree from codon-aligned plastid coding sequences, with expanded plastome sampling
