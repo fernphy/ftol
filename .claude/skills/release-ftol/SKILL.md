@@ -1,6 +1,6 @@
 ---
 name: release-ftol
-description: Walk through publishing an FTOL update across all 5 repos (docs/updating.md steps 1-16 -- step 17, Mastodon, is out of scope), running the automated prep at each step and pausing for explicit confirmation before anything public/irreversible (a GitHub release, rsconnect::deployApp(), or a push to fernphy.github.io). Use when asked to release/publish/ship an FTOL update, run through docs/updating.md, or continue a release after main_pipeline_cron.sh's "ready" email.
+description: Walk through publishing an FTOL update across all 5 repos (docs/updating.md steps 1-16), running the automated prep at each step and pausing for explicit confirmation before anything public/irreversible (a GitHub release, rsconnect::deployApp(), or a push to fernphy.github.io). Use when asked to release/publish/ship an FTOL update, run through docs/updating.md, or continue a release after main_pipeline_cron.sh's "ready" email.
 user-invocable: true
 ---
 
@@ -176,6 +176,18 @@ polished copy. Then `renv::install("fernphy/ftolr")` and
 *source* changed, and misses content that only changed because `ftolr`
 changed). Needs `quarto` installed in this container, or run this step from
 wherever it is.
+
+**Version-specific notes.** A note about one release (e.g. a bug fix) goes
+under "## Current" in `downloads.Rmd`, as one paragraph right after a
+`<!-- FIXME: note specific to v<ver> ... -->` comment. At the next release
+`update_ftolr.R` moves it into that version's "Past versions" entry, and
+stops if a note for another version is left over. Before rendering, check
+`gh issue list -R fernphy/ftol --search "downloads note in:title" --state
+open`: **#60** (the v1.10.2 consensus-tree note) is open until the next
+release. After the push, confirm on the live downloads page that the note
+sits under "v1.10.2" in Past versions, not under the new Current, then close
+#60. Write the news entry for such a release by hand too (see v1.10.2 in
+`news.Qmd`): the draft headline doesn't mention the fix.
 
 → **Confirmation gate** before pushing — GH Actions deploys the site
 immediately on push to `main`.
@@ -364,5 +376,4 @@ repairing data by hand while a mismatch would trigger a run.
 
 ## Out of scope
 
-- Step 17 (Mastodon) — not covered by this skill; do it yourself.
 - First-digit version bumps anywhere — always ask, never infer.
