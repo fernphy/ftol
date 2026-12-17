@@ -21,7 +21,7 @@
 
 ver <- commandArgs(TRUE)[1]
 suppressPackageStartupMessages({library(targets); library(tidyverse); library(taxastand); library(assertr); library(readr); library(dwctaxon); library(taxlist)})
-source("R/functions.R")
+source("R/functions.R"); source("R/resolve_conflicts.R")
 verify <- function(data, ...) data   # plastome gate disabled: we want to SEE offenders
 step <- function(label, expr) {
   tryCatch({ r <- expr; cat(sprintf("  [ OK ] %s\n", label)); r },

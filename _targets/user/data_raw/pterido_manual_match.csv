@@ -35,11 +35,10 @@ Asplenium christii Hieron.,Asplenium christii Hier.,NA
 Asplenium cuneifolium subsp. cuneifolium,Asplenium cuneifolium subsp. cuneifolium,NA
 Asplenium dalhousiae Hook.,Asplenium dalhousieae Hook.,NA
 Asplenium emarginatum P.Beauv.,Asplenium emarginatum Pal.,NA
-Asplenium erectum Bory ex Willd.,Asplenium erectum Bory; Willd.,NA
 Asplenium exiguum nothosubsp. glenniei (Baker) Fraser-Jenk.,Asplenium exiguum subsp. glenniei (Baker) Fraser-Jenk.,NA
 Asplenium finlaysonianum Hook.,Asplenium finlaysonianum Wall.,NA
 Asplenium fissum Kit. ex Willd.,Asplenium fissum Kit.; Willd.,NA
-Asplenium flaccidum subsp. flaccidum,Asplenium flaccidum Bonap.,NA
+Asplenium flaccidum subsp. flaccidum,Asplenium flaccidum G.Forst.,NA
 Asplenium formosae H.Christ,Asplenium formosae Christ,NA
 Asplenium heteroresiliens W.H.Wagner,Asplenium × heteroresiliens W.H.Wagner,NA
 Asplenium incurvatum Fee Fee,Asplenium incurvatum Fée,NA
@@ -68,7 +67,6 @@ Athyrium newtonii Baker,Athyrium newtonii (Baker) Diels,NA
 Athyrium rhachidosorum (Hand.-Mazz.) Ching,Athyrium rhachidisorum (Hand.-Mazz.) Ching,NA
 Azolla nilotica Decne.,Azolla nilotica Dcne.,NA
 Blechnum vieillardii var. simplex Fourn.,Blechnum vieillardii var. simplex E.Fourn.,NA
-Bolbitis gemmifera (Hieron.) C.Chr.,Bolbitis gemmifer (Hieron.) C.Chr.,NA
 Bommeria pedata (Sw.) E.Fourn.,Bommeria pedata (Sw.) Fourn.,NA
 Bosmania membranacea subsp. carinata (W.M.Chu & Z.R.He) R.Wei & X.C.Zhang,Bosmania membranacea (D.Don) Testo,NA
 Botrychium lunaria var. lunaria,Botrychium lunaria var. lunaria,NA
@@ -220,7 +218,7 @@ Pteris usambarensis Hieron.,Pteris usambarensis Hier.,NA
 Pteris vittata 'nano',Pteris vittata L.,NA
 Pteris woodwardioides Bory ex Willd.,Pteris woodwardioides Bory; Willd.,NA
 Pteris x sefuricola Kurata,Pteris sefuricola Sa.Kurata,NA
-Pyrrosia lanceolata Farw.,Pyrrosia lanceolatus (L.) Farw.,NA
+Pyrrosia lanceolata Farw.,Pyrrosia lanceolata (L.) Farw.,NA
 Pyrrosia longifolia (Burm.f.) C.V.Morton,Pyrrosia longifolia (Burm.f.) Morton,NA
 Pyrrosia matsudae (Hayata) Tagawa,Pyrrosia matsudai (Hayata) Tagawa,NA
 Rouxopteris boryi (Kunze) H.M.Liu,Rouxopteris boryi (Kunze) Hong M.Liu,NA
@@ -348,3 +346,8 @@ Polystichum acutipinnulum Ching & Shing,Polystichum acutipinnulum Ching & K.H.Sh
 Polystichum erosum Ching & Shing,Polystichum erosum Ching & K.H.Shing,author variant (PPG 2.1.1)
 Goniophlebium niponicum var. wattii (Bedd.) Bedd.,Goniophlebium wattii (Bedd.) Panigrahi,PPG 2.1.1 marks the variety name invalid (dropped from the reference); it is a synonym of G. wattii
 Anemia mandioccana Hook.,Anemia mandiocana Raddi,PPG 2.1.1 makes Hooker's spelling unchecked (deprecated in Rhakhis); treat it as Raddi's accepted A. mandiocana (was a synonym of A. hirta up to PPG 2.1.0)
+Struthiopteris spicant var. spicant (L.) F.W.Weiss,Struthiopteris spicant (L.) Weiss,autonym (GenBank 275)
+Hypodematium crenatum nothosubsp. tiwanae Fraser-Jenk.,Hypodematium crenatum subsp. tiwanae Fraser-Jenk.,rank variant (nothosubsp. vs subsp.)
+Sphaerostephanos taiwanensis (C.Chr.) Holttum ex C.M.Kuo,Sphaerostephanos taiwanensis (C.Chr.) Holttum ex Kuo,author variant
+Trichomanes paucisorum R.C.Moran & B.llg.,Trichomanes paucisorum R.C.Moran & B.Øllg.,NCBI dropped the Ø in the author
+Pteris opaca J.Sm.,Pteris papuana Ces.,"invalid synonym of P. papuana in PPG 2.1.2, so dropped from the reference"

@@ -2423,12 +2423,6 @@ modify_ppg <- function(ppg_raw) {
     filter(
       taxonID != "wfo-0001108903"
     ) |>
-    # duplicated Polystichum polyblepharon
-    # https://github.com/pteridogroup/ppg/issues/151
-    # keep the accepted one for now
-    filter(
-      taxonID != "wfo-0001117070"
-    ) |>
     # Terpsichore pacifica Sundue is nom. inval. per NCBI: no combination has
     # been published (formally or informally) in any genus, so we don't coin
     # a "comb. ined." ourselves. Its accessions place unambiguously in
@@ -2581,30 +2575,6 @@ modify_ppg <- function(ppg_raw) {
         "wfo-1000090898", # Selliguea palmata
         acceptedNameUsageID
       )
-    ) |>
-    # Alsophila gigantea Wall. ex Hook. is accepted in PPG v2.1.0, but it is
-    # the basionym of the accepted Gymnosphaera gigantea (Wall. ex Hook.)
-    # S.Y.Dong (Phytotaxa 400(2): 87, 2019), so the taxon is accepted twice.
-    # NCBI uses the Alsophila name, so its data (incl. plastome MH603068,
-    # which is nested in Gymnosphaera) resolved to Alsophila. Sink it into
-    # G. gigantea, and move its synonym Alsophila umbrosa Wall. ex Ridl.
-    # along with it. Drop both steps once PPG has the change.
-    # https://github.com/pteridogroup/ppg/issues/173
-    dwctaxon::dct_modify_row(
-      taxonID = "wfo-0001115245", # Alsophila gigantea Wall. ex Hook.
-      taxonomicStatus = "synonym",
-      acceptedNameUsageID = "wfo-1200009156", # Gymnosphaera gigantea
-      stamp_modified = FALSE
-    ) |>
-    dplyr::mutate(
-      parentNameUsageID = dplyr::if_else(
-        taxonID == "wfo-0001115245", NA_character_, parentNameUsageID
-      ),
-      acceptedNameUsageID = dplyr::if_else(
-        taxonID == "wfo-0000139773", # Alsophila umbrosa Wall. ex Ridl.
-        "wfo-1200009156",
-        acceptedNameUsageID
-      )
     )
 }
 
@@ -2700,13 +2670,11 @@ format_ppg_for_ts <- function(ppg_full) {
     "unranked"
   )
 
+  # Every rank in the data must be classified; the lists may hold ranks with
+  # no names in a given PPG version (in 2.1.2, none at subsection, series or
+  # subseries, once names deprecated in Rhakhis were removed from ppg.csv)
   assertthat::assert_that(
-    isTRUE(
-      all.equal(
-        sort(c(above_species, species_and_below)),
-        all_ranks
-      )
-    ),
+    all(all_ranks %in% c(above_species, species_and_below)),
     msg = "Ranks specified as above and below species don't match data"
   )
 
@@ -3052,9 +3020,12 @@ get_custom_ncbi_taxids <- function() {
 # Manually supply NCBI name entries for taxids that exist in GenBank accession
 # metadata but are not yet present in the NCBI taxdump.
 get_custom_ncbi_names <- function() {
-  tribble(
-    ~taxid    , ~species                   , ~accepted , ~scientific_name           ,
-    "3478518" , "Cryptocaulon tenerifrons" , TRUE      , "Cryptocaulon tenerifrons"
+  # Empty for now: Cryptocaulon tenerifrons (taxid 3478518) reached the
+  # taxdump by GenBank 275. Add rows as
+  # tibble(taxid, species, accepted, scientific_name)
+  tibble(
+    taxid = character(), species = character(), accepted = logical(),
+    scientific_name = character()
   )
 }
 
@@ -5682,8 +5653,11 @@ resolve_pterido_plastome_names <- function(
     clean_ncbi_names() %>%
     # (needed `accepted` during cleaning, now ok to drop)
     select(-accepted) %>%
-    # Remove any names not identified to species
-    filter(str_detect(species, " sp\\. |aff\\. ", negate = TRUE)) %>%
+    # Remove any names not identified to species (as in
+    # exclude_invalid_ncbi_names() and format_sra_plastome_metadata())
+    filter(
+      str_detect(species, " sp\\. |aff\\. |cf\\. |nr\\. ", negate = TRUE)
+    ) %>%
     # Fix some names NCBI got wrong
     mutate(
       scientific_name = case_when(
