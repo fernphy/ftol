@@ -10029,6 +10029,48 @@ make_taxa_exclude_tbl <- function() {
   taxa_exclude
 }
 
+#' Check that a tree contains every split of the constraint tree
+#'
+#' IQ-TREE re-attached identical sequences without honouring `-g` before
+#' `-keep-ident` was used (#61). Prunes `phy` to the constraint's tips and
+#' compares unrooted splits.
+#'
+#' @param phy List of class "phylo": tree inferred with the constraint
+#' @param constraint List of class "phylo": the constraint tree
+#' @param label Character: name of the tree, for the error message
+#'
+#' @return TRUE, invisibly; errors if any constraint split is missing
+#'
+check_constraint_splits <- function(phy, constraint, label = "tree") {
+  missing_tips <- setdiff(constraint$tip.label, phy$tip.label)
+  assertthat::assert_that(
+    length(missing_tips) == 0,
+    msg = glue::glue(
+      "{label}: {length(missing_tips)} constraint tips missing, e.g. ",
+      "{paste(head(missing_tips, 3), collapse = ', ')}"
+    )
+  )
+  tips <- sort(constraint$tip.label)
+  ref <- tips[1]
+  # Non-trivial splits as keys, each written as the side without `ref`
+  split_keys <- function(tr) {
+    tr <- ape::unroot(ape::keep.tip(tr, tips))
+    parts <- lapply(ape::prop.part(tr), function(x) tr$tip.label[x])
+    parts <- lapply(parts, function(x) if (ref %in% x) setdiff(tips, x) else x)
+    parts <- parts[lengths(parts) > 1 & lengths(parts) < length(tips) - 1]
+    unique(vapply(parts, function(x) paste(sort(x), collapse = "|"), ""))
+  }
+  absent <- setdiff(split_keys(constraint), split_keys(phy))
+  assertthat::assert_that(
+    length(absent) == 0,
+    msg = glue::glue(
+      "{label} breaks {length(absent)} constraint split(s), e.g. ",
+      "{substr(absent[1], 1, 200)}"
+    )
+  )
+  invisible(TRUE)
+}
+
 # Dating prep ----
 
 #' Root the fern tree

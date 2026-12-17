@@ -730,7 +730,8 @@ tar_plan(
         "-fast",
         "-t", "PARS",
         "-alrt", "1000",
-        "-g", path_abs(constraint_tree_file)
+        "-g", path_abs(constraint_tree_file),
+        "-keep-ident" # honour the constraint for identical sequences (#61)
       )
     )
   ),
@@ -763,7 +764,16 @@ tar_plan(
         "-mset", "GTR", # only test GTR family of models
         "-mrate", "E,I,G,I+G",
         "-t", "PARS",
-        "-g", path_abs(constraint_tree_file)
+        "-g", path_abs(constraint_tree_file),
+        # keep identical sequences in the search: IQ-TREE re-attaches removed
+        # ones without honouring the constraint (#61)
+        "-keep-ident",
+        # cap the search: UFBoot rarely converges here, so reps ran to the
+        # default cap (1000, ~330 h each); iterations 400-1000 improved the
+        # best tree by only ~21 lnL units
+        "-nm", "400",
+        # fewer initial parsimony trees (default 100 took ~8 h)
+        "-ninit", "20"
       ),
       bb = 1000,
       nt = 6, # run 6 cores in parallel for each replicate
@@ -795,6 +805,13 @@ tar_plan(
   sanger_ml_tree = get_best_tree(sanger_ml_log_rep, "ml"),
   # Get best consensus tree from ML tree replicates
   sanger_con_tree = get_best_tree(sanger_ml_log_rep, "con"),
+  # Both must contain every constraint split (#61)
+  sanger_ml_tree_constraint_check = check_constraint_splits(
+    sanger_ml_tree, constraint_tree, "sanger_ml_tree"
+  ),
+  sanger_con_tree_constraint_check = check_constraint_splits(
+    sanger_con_tree, constraint_tree, "sanger_con_tree"
+  ),
   # Check monophyly ----
   # Root tree on Zygnema
   # - rapid ML tree
